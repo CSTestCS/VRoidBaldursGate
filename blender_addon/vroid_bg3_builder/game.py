@@ -1,0 +1,150 @@
+"""Locating Baldur's Gate 3 (Steam) and installing mods into it."""
+
+import os
+import re
+import shutil
+import xml.etree.ElementTree as ET
+
+STEAM_APP_ID = "1086940"
+GAME_FOLDER = "Baldurs Gate 3"
+
+
+def _steam_roots():
+    roots = []
+    try:
+        import winreg
+        for hive, key in ((winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam")):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    for value in ("SteamPath", "InstallPath"):
+                        try:
+                            roots.append(winreg.QueryValueEx(k, value)[0])
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    roots += [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam",
+              os.path.expanduser("~/.steam/steam"), os.path.expanduser("~/.local/share/Steam")]
+    seen, out = set(), []
+    for r in roots:
+        r = os.path.normpath(r)
+        if r.lower() not in seen and os.path.isdir(r):
+            seen.add(r.lower())
+            out.append(r)
+    return out
+
+
+def _library_folders(steam_root):
+    libs = [steam_root]
+    vdf = os.path.join(steam_root, "steamapps", "libraryfolders.vdf")
+    if os.path.isfile(vdf):
+        with open(vdf, encoding="utf-8", errors="ignore") as f:
+            text = f.read()
+        for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+            libs.append(m.group(1).replace("\\\\", "\\"))
+    return libs
+
+
+def find_game():
+    """Return the game install folder (the one containing 'Data' and 'bin'), or ''."""
+    for root in _steam_roots():
+        for lib in _library_folders(root):
+            path = os.path.join(lib, "steamapps", "common", GAME_FOLDER)
+            if os.path.isdir(os.path.join(path, "Data")):
+                return path
+    for drive in "CDEFGH":
+        for sub in (r"SteamLibrary\steamapps\common", r"Games\Steam\steamapps\common", r"Steam\steamapps\common"):
+            path = os.path.join(drive + ":\\", sub, GAME_FOLDER)
+            if os.path.isdir(os.path.join(path, "Data")):
+                return path
+    return ""
+
+
+def data_dir(game_dir):
+    return os.path.join(game_dir, "Data")
+
+
+def bin_dir(game_dir):
+    return os.path.join(game_dir, "bin")
+
+
+def user_dir():
+    """%LOCALAPPDATA%\\Larian Studios\\Baldur's Gate 3"""
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+    return os.path.join(base, "Larian Studios", "Baldur's Gate 3")
+
+
+def mods_dir():
+    return os.path.join(user_dir(), "Mods")
+
+
+def modsettings_path():
+    return os.path.join(user_dir(), "PlayerProfiles", "Public", "modsettings.lsx")
+
+
+def _short_desc(folder, name, mod_uuid, version64):
+    n = ET.Element("node", {"id": "ModuleShortDesc"})
+    for aid, typ, val in (("Folder", "LSString", folder), ("MD5", "LSString", ""), ("Name", "LSString", name),
+                          ("PublishHandle", "uint64", "0"), ("UUID", "guid", mod_uuid),
+                          ("Version64", "int64", str(version64))):
+        ET.SubElement(n, "attribute", {"id": aid, "type": typ, "value": val})
+    return n
+
+
+def register_mods(mods):
+    """Add mods to modsettings.lsx so they are active. mods: list of (folder, name, uuid, version64).
+
+    A backup of the original file is written next to it. Returns a message.
+    """
+    path = modsettings_path()
+    if not os.path.isfile(path):
+        return "modsettings.lsx not found (start the game once first); enable the mods in your mod manager."
+    shutil.copy2(path, path + ".vroid-backup")
+    tree = ET.parse(path)
+    root = tree.getroot()
+    mods_node = None
+    order_node = None
+    for node in root.iter("node"):
+        if node.get("id") == "Mods" and mods_node is None:
+            mods_node = node
+        if node.get("id") == "ModOrder" and order_node is None:
+            order_node = node
+    if mods_node is None:
+        return "Unexpected modsettings.lsx layout; enable the mods in your mod manager."
+    container = mods_node.find("children")
+    if container is None:
+        container = ET.SubElement(mods_node, "children")
+    present = set()
+    for n in container.findall("node"):
+        for a in n.findall("attribute"):
+            if a.get("id") == "UUID":
+                present.add(a.get("value"))
+    added = []
+    for folder, name, mod_uuid, version in mods:
+        if mod_uuid in present:
+            continue
+        container.append(_short_desc(folder, name, mod_uuid, version))
+        added.append(name)
+        if order_node is not None:  # pre-Patch 7 layout
+            oc = order_node.find("children")
+            if oc is None:
+                oc = ET.SubElement(order_node, "children")
+            m = ET.SubElement(oc, "node", {"id": "Module"})
+            ET.SubElement(m, "attribute", {"id": "UUID", "type": "FixedString", "value": mod_uuid})
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+    return ("Activated: " + ", ".join(added)) if added else "Mods were already active."
+
+
+def install_pak(pak_path):
+    os.makedirs(mods_dir(), exist_ok=True)
+    dest = os.path.join(mods_dir(), os.path.basename(pak_path))
+    shutil.copy2(pak_path, dest)
+    return dest
+
+
+def script_extender_installed(game_dir):
+    return os.path.isfile(os.path.join(bin_dir(game_dir), "DWrite.dll"))

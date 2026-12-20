@@ -1,0 +1,542 @@
+"""End-to-end test of the Blender add-on's build pipeline (runs with the `bpy` module).
+
+A fake game install is generated: an A-posed skeleton with BG3 bone names, LSX
+resource banks with BG3's layout and LSPK packages; LSLib is replaced by
+tests/fake_divine.py. The sample VRM from three-vrm is converted, and the
+resulting package is checked.
+
+Usage: python tests/test_builder_bpy.py path/to/avatar.vrm
+"""
+import json
+import math
+import os
+import shutil
+import stat
+import struct
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+import bpy
+from mathutils import Vector
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "blender_addon"))
+
+import vroid_bg3_builder as addon  # noqa: E402
+from vroid_bg3_builder import build, gamedata, lspk, lsx  # noqa: E402
+
+BODY_ID = gamedata.BODY_TYPES["HUM_F"][1]
+SKEL_ID = "11111111-0000-0000-0000-000000000001"
+BODY_MAT = "11111111-0000-0000-0000-000000000002"
+HAIR_MAT = "11111111-0000-0000-0000-000000000003"
+TEX_ID = "11111111-0000-0000-0000-000000000004"
+HEAD_ID = "11111111-0000-0000-0000-000000000005"
+HAIR_ID = "11111111-0000-0000-0000-000000000006"
+CV1 = "11111111-0000-0000-0000-000000000007"
+CV2 = "11111111-0000-0000-0000-000000000008"
+MODEL_DIR = "Generated/Public/Shared/Assets/Characters/_Models/_Creatures/HUM_F/Resources"
+
+
+# ------------------------------------------------------------------ fake skeleton
+def bg3_joints():
+    """BG3-like rest pose (A-pose, arms ~45 degrees down), Blender Z-up, facing -Y."""
+    j = {
+        "Root_M": ((0, 0, 0.98), (0, 0, 1.08)),
+        "Spine1_M": ((0, 0, 1.08), (0, 0, 1.2)),
+        "Spine2_M": ((0, 0, 1.2), (0, 0, 1.3)),
+        "Chest_M": ((0, 0, 1.3), (0, 0, 1.44)),
+        "Neck_M": ((0, 0, 1.44), (0, -0.01, 1.53)),
+        "Head_M": ((0, -0.01, 1.53), (0, -0.01, 1.70)),
+    }
+    c45 = math.sqrt(0.5)
+    for side, sx in (("_L", 1), ("_R", -1)):
+        sh = Vector((0.17 * sx, 0, 1.40))
+        el = sh + Vector((0.27 * c45 * sx, 0, -0.27 * c45))
+        wr = el + Vector((0.25 * c45 * sx, -0.02, -0.25 * c45))
+        hand = wr + Vector((0.06 * c45 * sx, 0, -0.06 * c45))
+        j["Scapula" + side] = ((0.03 * sx, 0, 1.40), tuple(sh))
+        j["Shoulder" + side] = (tuple(sh), tuple(el))
+        j["ShoulderPart1" + side] = (tuple(sh.lerp(el, 0.5)), tuple(el))
+        j["Elbow" + side] = (tuple(el), tuple(wr))
+        j["ElbowPart1" + side] = (tuple(el.lerp(wr, 0.5)), tuple(wr))
+        j["Wrist" + side] = (tuple(wr), tuple(hand))
+        for fi, (fname, off) in enumerate((("IndexFinger", -0.02), ("MiddleFinger", 0.0), ("RingFinger", 0.015),
+                                           ("PinkyFinger", 0.03))):
+            p = hand + Vector((0, off, 0))
+            d = Vector((0.025 * c45 * sx, 0, -0.025 * c45))
+            for k in (1, 2, 3):
+                j["%s%d%s" % (fname, k, side)] = (tuple(p), tuple(p + d))
+                p = p + d
+        p = wr + Vector((0.01 * sx, -0.03, -0.01))
+        for k in (1, 2, 3):
+            j["ThumbFinger%d%s" % (k, side)] = (tuple(p), tuple(p + Vector((0.01 * sx, -0.02, -0.01))))
+            p = p + Vector((0.01 * sx, -0.02, -0.01))
+        j["Hip" + side] = ((0.09 * sx, 0, 0.93), (0.09 * sx, 0, 0.51))
+        j["Knee" + side] = ((0.09 * sx, 0, 0.51), (0.09 * sx, 0.01, 0.09))
+        j["Ankle" + side] = ((0.09 * sx, 0.01, 0.09), (0.09 * sx, -0.09, 0.02))
+        j["Toes" + side] = ((0.09 * sx, -0.09, 0.02), (0.09 * sx, -0.15, 0.02))
+        j["Eye" + side] = ((0.03 * sx, -0.08, 1.62), (0.03 * sx, -0.1, 1.62))
+    parents = {"Spine1_M": "Root_M", "Spine2_M": "Spine1_M", "Chest_M": "Spine2_M", "Neck_M": "Chest_M",
+               "Head_M": "Neck_M"}
+    for s in ("_L", "_R"):
+        parents.update({"Scapula" + s: "Chest_M", "Shoulder" + s: "Scapula" + s, "ShoulderPart1" + s: "Shoulder" + s,
+                        "Elbow" + s: "Shoulder" + s, "ElbowPart1" + s: "Elbow" + s, "Wrist" + s: "Elbow" + s,
+                        "Hip" + s: "Root_M", "Knee" + s: "Hip" + s, "Ankle" + s: "Knee" + s, "Toes" + s: "Ankle" + s,
+                        "Eye" + s: "Head_M"})
+        for f in ("IndexFinger", "MiddleFinger", "RingFinger", "PinkyFinger", "ThumbFinger"):
+            parents[f + "1" + s] = "Wrist" + s
+            parents[f + "2" + s] = f + "1" + s
+            parents[f + "3" + s] = f + "2" + s
+    return j, parents
+
+
+def reset_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def make_body_glb(path, head_only=False):
+    reset_scene()
+    joints, parents = bg3_joints()
+    arm_data = bpy.data.armatures.new("Skel")
+    arm = bpy.data.objects.new("Dummy_Root", arm_data)
+    bpy.context.scene.collection.objects.link(arm)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    for name, (h, t) in joints.items():
+        b = arm_data.edit_bones.new(name)
+        b.head, b.tail = h, t
+    for name, p in parents.items():
+        arm_data.edit_bones[name].parent = arm_data.edit_bones[p]
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    import bmesh
+    me = bpy.data.meshes.new("HUM_F_NKD_Head_A_Mesh" if head_only else "HUM_F_NKD_Body_A_Mesh")
+    bm = bmesh.new()
+    groups = []
+    for name, (h, t) in joints.items():
+        if head_only and name not in ("Head_M", "Neck_M"):
+            continue
+        if not head_only and name in ("Head_M",):
+            continue
+        h, t = Vector(h), Vector(t)
+        size = 0.03 if "Finger" in name else 0.07
+        if name == "Head_M":
+            res = bmesh.ops.create_uvsphere(bm, u_segments=8, v_segments=6, radius=0.1)
+            centre = Vector((0, -0.01, 1.66))
+        else:
+            res = bmesh.ops.create_cube(bm, size=size)
+            centre = (h + t) / 2
+        for v in res["verts"]:
+            v.co += centre
+        groups.append((name, list(res["verts"])))
+    bm.verts.index_update()
+    idx = [[v.index for v in verts] for _n, verts in groups]
+    bm.to_mesh(me)
+    bm.free()
+    me.uv_layers.new(name="UVMap")
+    ob = bpy.data.objects.new(me.name.replace("_Mesh", ""), me)
+    bpy.context.scene.collection.objects.link(ob)
+    for (name, _v), ids in zip(groups, idx):
+        vg = ob.vertex_groups.new(name=name)
+        vg.add(ids, 1.0, "REPLACE")
+    ob.parent = arm
+    mod = ob.modifiers.new("Armature", "ARMATURE")
+    mod.object = arm
+    bpy.context.view_layer.update()
+    for o in bpy.context.scene.objects:
+        o.select_set(True)
+    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_skins=True,
+                              export_animations=False, export_yup=True, export_materials="NONE")
+    # what LSLib adds when it exports a GR2 to glTF
+    chunks = build.read_glb(path)
+    js = json.loads(chunks[0][1])
+    order = {}
+    for i, n in enumerate(js["nodes"]):
+        if n.get("name") in joints:
+            order[n["name"]] = len(order) + 1
+    js["scenes"][0].setdefault("extensions", {})["EXT_lslib_profile"] = {
+        "MetadataVersion": 3, "SkeletonResourceID": SKEL_ID, "BoneOrder": order,
+        "ModelName": "HUM_F_NKD_Head_A" if head_only else "HUM_F_NKD_Body_A"}
+    js.setdefault("extensionsUsed", []).append("EXT_lslib_profile")
+    chunks[0][1] = json.dumps(js).encode()
+    build.write_glb(path, chunks)
+
+
+# ------------------------------------------------------------------ fake resource banks
+def A(id_, typ, val):
+    return (id_, typ, val)
+
+
+def resource(attrs, kids=None):
+    return lsx.make_node("Resource", attrs, kids)
+
+
+def make_banks():
+    doc = lsx.Document()
+    body_src = MODEL_DIR + "/HUM_F_NKD_Body_A.GR2"
+    doc.add("VisualBank", resource([
+        A("AttachBone", "FixedString", ""), A("BlueprintInstanceResourceID", "FixedString", ""),
+        A("BoundsMax", "fvec3", "0.5 1.8 0.2"), A("BoundsMin", "fvec3", "-0.5 0 -0.2"),
+        A("ID", "FixedString", BODY_ID), A("Name", "LSString", "HUM_F_NKD_Body_A"),
+        A("SkeletonResource", "FixedString", SKEL_ID), A("Slot", "FixedString", "Body"),
+        A("SourceFile", "LSWString", body_src),
+        A("Template", "FixedString", MODEL_DIR + "/HUM_F_NKD_Body_A.Dummy_Root.0"),
+    ], [lsx.make_node("Objects", [A("LOD", "uint8", "0"), A("MaterialID", "FixedString", BODY_MAT),
+                                  A("ObjectID", "FixedString", "HUM_F_NKD_Body_A.HUM_F_NKD_Body_A_Mesh.0")]),
+        lsx.make_node("Objects", [A("LOD", "uint8", "1"), A("MaterialID", "FixedString", BODY_MAT),
+                                  A("ObjectID", "FixedString", "HUM_F_NKD_Body_A.HUM_F_NKD_Body_A_Mesh.1")])]))
+    doc.add("VisualBank", resource([
+        A("ID", "FixedString", HEAD_ID), A("Name", "LSString", "HUM_F_NKD_Head_A"),
+        A("SourceFile", "LSWString", MODEL_DIR + "/HUM_F_NKD_Head_A.GR2"),
+        A("Template", "FixedString", MODEL_DIR + "/HUM_F_NKD_Head_A.Dummy_Root.0")]))
+    doc.add("VisualBank", resource([
+        A("ID", "FixedString", HAIR_ID), A("Name", "LSString", "HUM_F_Hair_Long_A"),
+        A("SourceFile", "LSWString", MODEL_DIR + "/HUM_F_Hair_Long_A.GR2")],
+        [lsx.make_node("Objects", [A("LOD", "uint8", "0"), A("MaterialID", "FixedString", HAIR_MAT),
+                                   A("ObjectID", "FixedString", "Hair.0")])]))
+    for mid, name in ((BODY_MAT, "CHAR_Skin_Body"), (HAIR_MAT, "CHAR_Hair")):
+        doc.add("MaterialBank", resource([
+            A("DiffusionProfileUUID", "FixedString", ""), A("ID", "FixedString", mid),
+            A("MaterialType", "uint8", "0" if mid == BODY_MAT else "2"), A("Name", "LSString", name),
+            A("SourceFile", "LSWString", "Public/Shared/Assets/Materials/Characters/%s.lsf" % name)], [
+            lsx.make_node("Texture2DParameters", [A("Enabled", "bool", "True"), A("ExportAsPreset", "bool", "False"),
+                                                  A("GroupName", "FixedString", ""), A("ID", "FixedString", TEX_ID),
+                                                  A("ParameterName", "FixedString", "BaseColor")]),
+            lsx.make_node("Texture2DParameters", [A("ID", "FixedString", "99999999-0000-0000-0000-00000000000a"),
+                                                  A("ParameterName", "FixedString", "NormalMap")]),
+            lsx.make_node("Texture2DParameters", [A("ID", "FixedString", "99999999-0000-0000-0000-00000000000b"),
+                                                  A("ParameterName", "FixedString", "PhysicalMap")]),
+            lsx.make_node("VirtualTextureParameters", [A("ID", "FixedString", "vt"),
+                                                       A("ParameterName", "FixedString", "VT")]),
+            lsx.make_node("ScalarParameters", [A("ParameterName", "FixedString", "Roughness"),
+                                               A("Value", "float", "0.5")]),
+        ]))
+    doc.add("TextureBank", resource([
+        A("Depth", "int32", "1"), A("Height", "int32", "1024"), A("ID", "FixedString", TEX_ID),
+        A("Localized", "bool", "False"), A("Name", "LSString", "HUM_F_Body_BM"), A("SRGB", "bool", "True"),
+        A("SourceFile", "LSWString", "Generated/Public/Shared/Assets/Textures/HUM_F_Body_BM.DDS"),
+        A("Streaming", "bool", "True"), A("Template", "FixedString", "HUM_F_Body_BM"), A("Type", "int32", "0"),
+        A("Width", "int32", "1024")]))
+    doc.add("SkeletonBank", resource([
+        A("ID", "FixedString", SKEL_ID), A("Name", "LSString", "HUM_F_Base"),
+        A("SourceFile", "LSWString", MODEL_DIR + "/HUM_F_Base.GR2"),
+        A("SpringResourceID", "FixedString", ""),
+        A("Template", "FixedString", MODEL_DIR + "/HUM_F_Base.Dummy_Root.0")]))
+    slot = lambda s, v: lsx.make_node("Slots", [A("Bone", "FixedString", ""), A("Slot", "FixedString", s),
+                                               A("VisualResource", "FixedString", v)])
+    doc.add("CharacterVisualBank", resource([
+        A("BaseVisual", "FixedString", BODY_ID), A("BodySetVisual", "FixedString", ""),
+        A("ID", "FixedString", CV1), A("Name", "LSString", "HUM_F_Npc_Two"),
+        A("ShowEquipmentVisuals", "bool", "True")],
+        [slot("Head", HEAD_ID), slot("Hair", HAIR_ID),
+         lsx.make_node("MaterialOverrides", [A("MaterialResource", "FixedString", BODY_MAT)])]))
+    doc.add("CharacterVisualBank", resource([
+        A("BaseVisual", "FixedString", BODY_ID), A("ID", "FixedString", CV2), A("Name", "LSString", "HUM_F_Npc_One"),
+        A("ShowEquipmentVisuals", "bool", "True")], [slot("Head", HEAD_ID)]))
+    return doc
+
+
+def make_fake_game(root):
+    game = os.path.join(root, "Baldurs Gate 3")
+    data = os.path.join(game, "Data")
+    os.makedirs(data)
+    os.makedirs(os.path.join(game, "bin"))
+    glbs = os.path.join(root, "glb")
+    os.makedirs(glbs)
+    make_body_glb(os.path.join(glbs, "body.glb"))
+    make_body_glb(os.path.join(glbs, "head.glb"), head_only=True)
+    banks = os.path.join(root, "banks.lsx")
+    make_banks().write(banks)
+    real = os.environ.get("REAL_DIVINE")
+    if real:  # store real LSF / GR2 files made by LSLib itself
+        from vroid_bg3_builder import tools
+        dv = tools.Divine(real)
+        dv.convert_resource(banks, os.path.join(root, "banks.lsf"))
+        banks = os.path.join(root, "banks.lsf")
+        for n in ("body", "head"):
+            dv.glb_to_gr2(os.path.join(glbs, n + ".glb"), os.path.join(glbs, n + ".gr2"))
+            shutil.copy(os.path.join(glbs, n + ".gr2"), os.path.join(glbs, n + ".glb.model"))
+    with open(banks, "rb") as f:
+        bank_bytes = f.read()
+    lspk.write_package(os.path.join(data, "Shared.pak"), [
+        ("Public/Shared/Content/Assets/Characters/[PAK]_Humans/_merged.lsf", bank_bytes),
+        ("Public/Shared/Content/Something/Else.lsf", b"<save/>"),
+        ("Public/Shared/Stats/Generated/Data/Armor.txt", b"x"),
+    ])
+    ext = ".gr2" if real else ".glb"
+    with open(os.path.join(glbs, "body" + ext), "rb") as f:
+        body = f.read()
+    with open(os.path.join(glbs, "head" + ext), "rb") as f:
+        head = f.read()
+    lspk.write_package(os.path.join(data, "Models.pak"), [
+        (MODEL_DIR + "/HUM_F_NKD_Body_A.GR2", body),
+        (MODEL_DIR + "/HUM_F_NKD_Head_A.GR2", head),
+    ])
+    if real:
+        return game, real, _profile(root)
+    # fake Divine.exe
+    divine = os.path.join(root, "Divine.exe")
+    with open(divine, "w") as f:
+        f.write("#!/bin/sh\nexec \"%s\" \"%s\" \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_divine.py")))
+    os.chmod(divine, os.stat(divine).st_mode | stat.S_IEXEC)
+    return game, divine, _profile(root)
+
+
+def _profile(root):
+    """User profile with a Patch 7 style modsettings.lsx."""
+    local = os.path.join(root, "LocalAppData")
+    prof = os.path.join(local, "Larian Studios", "Baldur's Gate 3", "PlayerProfiles", "Public")
+    os.makedirs(prof)
+    with open(os.path.join(prof, "modsettings.lsx"), "w", encoding="utf-8") as f:
+        f.write("""<?xml version="1.0" encoding="UTF-8"?>
+<save>
+    <version major="4" minor="7" revision="1" build="3"/>
+    <region id="ModuleSettings">
+        <node id="root">
+            <children>
+                <node id="Mods">
+                    <children>
+                        <node id="ModuleShortDesc">
+                            <attribute id="Folder" type="LSString" value="GustavX"/>
+                            <attribute id="MD5" type="LSString" value=""/>
+                            <attribute id="Name" type="LSString" value="GustavX"/>
+                            <attribute id="PublishHandle" type="uint64" value="0"/>
+                            <attribute id="UUID" type="guid" value="cb555efe-2d9e-131f-8195-a89329d218ea"/>
+                            <attribute id="Version64" type="int64" value="36028797018963968"/>
+                        </node>
+                    </children>
+                </node>
+            </children>
+        </node>
+    </region>
+</save>
+""")
+    return local
+
+
+# ------------------------------------------------------------------ checks
+def glb_json(data):
+    clen, _ = struct.unpack_from("<I4s", data, 12)
+    return json.loads(data[20:20 + clen])
+
+
+def accessor_minmax(js, data, acc_index):
+    acc = js["accessors"][acc_index]
+    return acc.get("min"), acc.get("max")
+
+
+def accessor(js, blob, idx):
+    import numpy as np
+    acc = js["accessors"][idx]
+    bv = js["bufferViews"][acc["bufferView"]]
+    clen, _ = struct.unpack_from("<I4s", blob, 12)
+    bin_off = 20 + clen + 8
+    comp = {5126: np.float32, 5123: np.uint16, 5121: np.uint8, 5125: np.uint32}[acc["componentType"]]
+    n = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[acc["type"]]
+    start = bin_off + bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    stride = bv.get("byteStride")
+    itemsize = np.dtype(comp).itemsize * n
+    if stride and stride != itemsize:
+        raw = np.frombuffer(blob, np.uint8, count=stride * acc["count"], offset=start).reshape(-1, stride)
+        return raw[:, :itemsize].copy().view(comp).reshape(acc["count"], n)
+    return np.frombuffer(blob, comp, count=acc["count"] * n, offset=start).reshape(acc["count"], n)
+
+
+def skeleton_of(blob):
+    """joint name -> 4x4 world bind matrix (glTF Y-up space)."""
+    import numpy as np
+    js = glb_json(blob)
+    skin = js["skins"][0]
+    ibm = accessor(js, blob, skin["inverseBindMatrices"]).reshape(-1, 4, 4)
+    out = {}
+    for k, j in enumerate(skin["joints"]):
+        out[js["nodes"][j]["name"]] = np.linalg.inv(ibm[k].T)
+    return js, out
+
+
+def check_fit(base_blob, body_blob, keep=True):
+    import numpy as np
+    js, sk = skeleton_of(base_blob)
+    _bjs, bsk = skeleton_of(body_blob)
+    # bone orientations identical to the game skeleton (animations stay valid)
+    worst = 0.0
+    for name, m in sk.items():
+        r1 = m[:3, :3] / np.linalg.norm(m[:3, :3], axis=0)
+        r2 = bsk[name][:3, :3] / np.linalg.norm(bsk[name][:3, :3], axis=0)
+        worst = max(worst, float(np.abs(r1 - r2).max()))
+    print("max bone orientation difference vs game skeleton: %.4f" % worst)
+    assert worst < 1e-3, "bone orientations changed"
+    # arm hangs like the game's A-pose
+    for side in ("_L", "_R"):
+        d = sk["Wrist" + side][:3, 3] - sk["Shoulder" + side][:3, 3]
+        bd = bsk["Wrist" + side][:3, 3] - bsk["Shoulder" + side][:3, 3]
+        cos = float(d @ bd / np.linalg.norm(d) / np.linalg.norm(bd))
+        print("arm%s direction vs game: cos=%.4f  length %.3f (game %.3f)" % (side, cos, np.linalg.norm(d), np.linalg.norm(bd)))
+        assert cos > 0.995, "arm not posed like the game body"
+        if not keep:
+            assert abs(np.linalg.norm(d) - np.linalg.norm(bd)) < 0.005, "shared skeleton must keep game limb lengths"
+    # skinned hand vertices sit at the wrist
+    names = [js["nodes"][j]["name"] for j in js["skins"][0]["joints"]]
+    wrist = names.index("Wrist_L")
+    best = None
+    for mesh in js["meshes"]:
+        at = mesh["primitives"][0]["attributes"]
+        pos = accessor(js, base_blob, at["POSITION"])
+        jo = accessor(js, base_blob, at["JOINTS_0"])
+        we = accessor(js, base_blob, at["WEIGHTS_0"])
+        sel = ((jo == wrist) & (we > 0.6)).any(axis=1)
+        if sel.sum():
+            dist = np.linalg.norm(pos[sel] - sk["Wrist_L"][:3, 3], axis=1)
+            best = dist if best is None else np.concatenate([best, dist])
+        s = we.sum(axis=1)
+        assert np.allclose(s[s > 0], 1, atol=0.02), "weights not normalized"
+        assert (s > 0).all(), "vertex without weights in " + mesh["name"]
+    assert best is not None, "no vertices weighted to Wrist_L"
+    print("Wrist_L vertices: %d, median distance to joint %.3f m, max %.3f" % (len(best), np.median(best), best.max()))
+    assert np.median(best) < 0.12 and best.max() < 0.2, "hand vertices are not at the wrist"
+
+
+def to_text_formats(files, root):
+    """Real-LSLib mode: turn the pak's GR2 / LSF back into glb / LSX with LSLib for inspection."""
+    from vroid_bg3_builder import tools
+    dv = tools.Divine(os.environ["REAL_DIVINE"])
+    work = os.path.join(root, "roundtrip")
+    out = {}
+    for name, data in files.items():
+        low = name.lower()
+        if low.endswith((".gr2", ".lsf")):
+            src = os.path.join(work, name)
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            with open(src, "wb") as f:
+                f.write(data)
+            if low.endswith(".gr2"):
+                assert data[:4] != b"glTF", "not converted to GR2"
+                try:
+                    dv.gr2_to_glb(src, src + ".glb")
+                    glb = src + ".glb"
+                except tools.ToolError as e:
+                    # LSLib's GR2->glTF exporter lets SharpGLTF merge vertices that became identical
+                    # after GR2 quantization without remapping indices. Prove the GR2 parses with the
+                    # Collada exporter instead, and inspect the glb that was converted.
+                    assert "out of bounds" in str(e), e
+                    dv.run("-a", "convert-model", "-s", src, "-d", src + ".dae", "-i", "gr2", "-o", "dae")
+                    stage = [d for d in os.listdir(os.path.join(root, "out")) if d.startswith("build_")][0]
+                    glb = os.path.join(root, "out", stage, os.path.basename(src)[:-4] + ".glb")
+                    print("note: %s checked via Collada (LSLib glTF export limitation)" % os.path.basename(src))
+                with open(glb, "rb") as f:
+                    data = f.read()
+            else:
+                assert data[:5] != b"<?xml", "not converted to LSF"
+                dv.convert_resource(src, src + ".lsx")
+                with open(src + ".lsx", "rb") as f:
+                    data = f.read()
+        out[name] = data
+    return out
+
+
+def run(vrm, keep=True):
+    root = tempfile.mkdtemp(prefix="vroidtest_")
+    game_dir, divine, local = make_fake_game(root)
+    os.environ["LOCALAPPDATA"] = local
+    os.environ["FAKE_DIVINE_LOG"] = os.path.join(root, "divine.log")
+    reset_scene()
+    addon.register()
+    out = os.path.join(root, "out")
+    os.makedirs(out)
+
+    from vroid_bg3_builder import vrm as vrmlib
+    info = vrmlib.VrmInfo(vrm)
+    parts = {}
+    for m in info.material_names():
+        slot = vrmlib.guess_slot(m)
+        if slot and not any(k in m.lower() for k in vrmlib.ALWAYS_PARTS):
+            parts[m] = {"slot": slot, "show_when": "Empty" if slot == "Underwear" else "Equipped"}
+        else:
+            parts[m] = {"slot": "", "show_when": "Always"}
+    print("parts:", json.dumps(parts, indent=0))
+    opts = {"vrm": vrm, "body_type": "HUM_F", "name": "Test Girl", "out_dir": out, "game_dir": game_dir,
+            "divine": divine, "keep_proportions": keep, "conform": 0.0, "height_mode": "TOTAL",
+            "height_scale": 1.0, "parts": parts, "install": True}
+    result = build.Builder(opts, lambda m: print("[build]", m)).run()
+    print(result["message"])
+
+    files = lspk.read_package(result["pak"])
+    if os.environ.get("REAL_DIVINE"):
+        files = to_text_formats(files, root)
+    names = sorted(files)
+    print("\n".join(names))
+    folder = "VRoidAvatar_" + result["id"]
+    desc = json.loads(files["Mods/%s/VRoidAvatar.json" % folder])
+    print(json.dumps({k: v for k, v in desc.items() if k != "Combos"}, indent=1))
+    assert desc["Format"] == 1 and desc["Combos"]["0"]["Template"]
+    n_opt = len(desc["OptionalParts"])
+    assert len(desc["Combos"]) == 1 << n_opt
+    assert desc["Expressions"].get("aa"), "lip sync shape missing"
+    assert desc["Expressions"].get("blink"), "blink shape missing"
+    ET.fromstring(files["Mods/%s/meta.lsx" % folder])
+
+    gr2s = [n for n in names if n.endswith(".GR2")]
+    assert any(n.endswith("_Base.GR2") for n in gr2s)
+    joints_ok = set(bg3_joints()[0])
+    heights = []
+    for n in gr2s:
+        js = glb_json(files[n])
+        skin_joints = {js["nodes"][j]["name"] for j in js["skins"][0]["joints"]}
+        extra = skin_joints - joints_ok
+        assert not extra, "non-BG3 bones exported: %s" % sorted(extra)[:10]
+        for mesh in js["meshes"]:
+            mn, mx = accessor_minmax(js, files[n], mesh["primitives"][0]["attributes"]["POSITION"])
+            heights.append((mesh["name"], mn[1], mx[1]))
+            names_t = (mesh.get("extras") or {}).get("targetNames", [])
+            if names_t:
+                print("  %s morphs: %d (%s...)" % (mesh["name"], len(names_t), ", ".join(names_t[:4])))
+    base = [n for n in gr2s if n.endswith("_Base.GR2")][0]
+    ref = os.path.join(root, "glb", "body.glb")
+    if os.environ.get("REAL_DIVINE"):
+        from vroid_bg3_builder import tools
+        ref = os.path.join(root, "glb", "body_roundtrip.glb")
+        tools.Divine(os.environ["REAL_DIVINE"]).gr2_to_glb(os.path.join(root, "glb", "body.gr2"), ref)
+    with open(ref, "rb") as f:
+        check_fit(files[base], f.read(), keep)
+    top = max(h[2] for h in heights)
+    bottom = min(h[1] for h in heights)
+    print("avatar height in game space: %.3f .. %.3f" % (bottom, top))
+    assert abs(top - 1.76) < 0.08, "avatar should be scaled to the game head height (~1.76), got %.3f" % top
+    assert bottom > -0.08, "feet below the ground: %.3f" % bottom
+
+    res = ET.fromstring(files["Public/%s/Content/Assets/VRoid/%s/_merged.lsf" % (folder, result["id"])])
+    regions = {r.get("id") for r in res.findall("region")}
+    assert {"VisualBank", "MaterialBank", "TextureBank", "CharacterVisualBank"} <= regions, regions
+    assert ("SkeletonBank" in regions) == keep
+    for v in lsx.bank_resources(res, "VisualBank"):
+        sk_id = lsx.attr(v, "SkeletonResource")
+        assert (sk_id == SKEL_ID) != keep, "visual should use the %s skeleton" % ("custom" if keep else "game")
+    for cv in lsx.bank_resources(res, "CharacterVisualBank"):
+        assert not lsx.children(cv, "MaterialOverrides")
+    for mat in lsx.bank_resources(res, "MaterialBank"):
+        assert not lsx.children(mat, "VirtualTextureParameters")
+    tex_ids = {lsx.attr(t, "ID") for t in lsx.bank_resources(res, "TextureBank")}
+    for mat in lsx.bank_resources(res, "MaterialBank"):
+        for p in lsx.children(mat, "Texture2DParameters"):
+            assert lsx.attr(p, "ID") in tex_ids, "material points to a missing texture"
+    for t in lsx.bank_resources(res, "TextureBank"):
+        assert lsx.attr(t, "SourceFile") in files, lsx.attr(t, "SourceFile")
+    for v in lsx.bank_resources(res, "VisualBank"):
+        assert lsx.attr(v, "SourceFile") in files
+    rt = ET.fromstring(files["Public/%s/RootTemplates/_merged.lsf" % folder])
+    assert len(lsx.iter_template_objects(rt)) == 1 << n_opt
+
+    # install + activation
+    mods = os.path.join(local, "Larian Studios", "Baldur's Gate 3", "Mods")
+    assert os.path.isfile(os.path.join(mods, folder + ".pak"))
+    ms = open(os.path.join(local, "Larian Studios", "Baldur's Gate 3", "PlayerProfiles", "Public",
+                           "modsettings.lsx"), encoding="utf-8").read()
+    assert build.RUNTIME_MOD[2] in ms and desc["ModUUID"] in ms and "GustavX" in ms
+    print("OK -", root)
+    addon.unregister()
+    return root
+
+
+if __name__ == "__main__":
+    run(sys.argv[1], keep="--shared-skeleton" not in sys.argv)

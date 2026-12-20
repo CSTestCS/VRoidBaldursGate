@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+
+id = "vroid_bg3_builder"
+version = "1.0.0"
+name = "VRoid Avatar Builder for Baldur's Gate 3"
+tagline = "Turn VRoid .vrm avatars into Baldur's Gate 3 avatar packs"
+maintainer = "VRoidBaldursGate"
+type = "add-on"
+tags = ["Import-Export"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read VRM files and game data, write and install avatar packs"
+network = "Download LSLib and the Script Extender from GitHub"
