@@ -122,7 +122,13 @@ own, for BG3 Mod Manager (the program installs it automatically).
   by itself: from the game folder if present, otherwise once from Norbyte's LSLib v1.15.13 release
   (checked against a fixed fingerprint). If that download is blocked, put granny2.dll from that
   release next to Divine.exe in `%LOCALAPPDATA%\VRoidBG3Builder\lslib\...\Tools`.
-* **Avatar doesn't appear**: in the F10 window open *Diagnostics*, press *Re-apply all avatars*;
+* **Avatar doesn't appear**: no key is needed – avatars are applied about 1.5 s after a save
+  loads. Close the game, open the avatar maker and press **Check game / show game log**: it checks
+  the Script Extender, that the mods are active in the game's mod list and who uses which avatar,
+  and shows the log the in-game mod wrote while you played (which character it recognised as your
+  own, which method it used, and any error). If something is wrong in game you also get an
+  on-screen message. Build with the game closed: the game rewrites its mod list when it exits.
+* **Avatar still doesn't appear**: in the F10 window open *Diagnostics*, press *Re-apply all avatars*;
   in *Characters* try the other *Method*. The Script Extender's console (and the mod's log in
   *Diagnostics*) shows what happened.
 * **Animations look wrong / body distorted**: rebuild with *Keep the avatar's own proportions*

@@ -145,6 +145,26 @@ def main(vrm, shots=None):
     assert chars["Karlach"]["BodyType"] == "TIF_FS" and chars["Shadowheart"]["BodyType"] == "HUM_F", chars
     assert "Generic" not in chars and app.character.get() == "Shadowheart"
 
+    # "Check game / show game log": everything set up, but the game has not run the mod yet
+    checks = app.show_diagnosis()
+    app.update()
+    text = "\n".join(("OK " if ok else "!! ") + t for ok, t in checks)
+    print(text)
+    assert all(ok for ok, t in checks if "has not run yet" not in t), text
+    assert any("Shadowheart uses" in t for ok, t in checks), text
+    assert any(not ok and "has not run yet" in t for ok, t in checks), text
+    if shots:
+        shot(os.path.join(shots, "3_check.png"))
+    app._diag_window.destroy()
+    # after playing, the in-game mod's log is shown
+    server_log, _client_log = gui.game.game_log_paths()
+    os.makedirs(os.path.dirname(server_log), exist_ok=True)
+    with open(server_log, "w") as f:
+        f.write("[VRoidAvatars] VRoid Avatars 1.2.0 running; applying avatars\n")
+    checks, logs = app.diagnosis()
+    assert any(ok and "mod ran" in t for ok, t in checks), checks
+    assert "running; applying avatars" in logs
+
     app.installed.selection_set(0)
     app.remove_selected()
     app.update()

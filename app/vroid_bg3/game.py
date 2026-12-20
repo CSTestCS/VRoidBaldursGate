@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import sys
 import xml.etree.ElementTree as ET
 
 STEAM_APP_ID = "1086940"
@@ -118,14 +119,17 @@ def register_mods(mods):
     container = mods_node.find("children")
     if container is None:
         container = ET.SubElement(mods_node, "children")
-    present = set()
+    present = {}
     for n in container.findall("node"):
         for a in n.findall("attribute"):
             if a.get("id") == "UUID":
-                present.add(a.get("value"))
+                present[a.get("value")] = n
     added = []
     for folder, name, mod_uuid, version in mods:
-        if mod_uuid in present:
+        if mod_uuid in present:  # already active: record the installed version
+            for a in present[mod_uuid].findall("attribute"):
+                if a.get("id") == "Version64":
+                    a.set("value", str(version))
             continue
         container.append(_short_desc(folder, name, mod_uuid, version))
         added.append(name)
@@ -257,3 +261,93 @@ def clear_assignments(avatar_id):
     if isinstance(a, dict) and avatar_id in a.values():
         data["GlobalAssignments"] = {k: v for k, v in a.items() if v != avatar_id}
         _save_mod_settings(data)
+
+
+# -- checks for the "Check game" window ------------------------------------------
+def game_log_paths():
+    d = os.path.join(user_dir(), "Script Extender", "VRoidAvatars")
+    return os.path.join(d, "ServerLog.txt"), os.path.join(d, "ClientLog.txt")
+
+
+def game_running():
+    """True when Baldur's Gate 3 is running (Windows only; False elsewhere)."""
+    if sys.platform != "win32":
+        return False
+    import subprocess
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, errors="replace", creationflags=0x08000000, timeout=20).stdout.lower()
+    except Exception:
+        return False
+    return any('"%s"' % n in out for n in ("bg3.exe", "bg3_dx11.exe"))
+
+
+def active_mod_uuids():
+    path = modsettings_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError:
+        return None
+    found = set()
+    for node in root.iter("node"):
+        if node.get("id") == "ModuleShortDesc":
+            for a in node.findall("attribute"):
+                if a.get("id") == "UUID":
+                    found.add(a.get("value"))
+    return found
+
+
+def diagnose(game_dir, runtime_uuid, character_names=None):
+    """Everything that must be true for avatars to appear. Returns (checks, log_text):
+    checks is a list of (ok, text)."""
+    import time
+    names = dict(character_names or {})
+    names[PLAYER_KEY] = "your own character"
+    checks = []
+    se = bool(game_dir) and script_extender_installed(game_dir)
+    checks.append((se, "Script Extender installed (bin\\DWrite.dll)" if se else
+                   "Script Extender is NOT installed in %s" % os.path.join(game_dir or "?", "bin")))
+    runtime_pak = os.path.join(mods_dir(), "VRoidAvatars.pak")
+    checks.append((os.path.isfile(runtime_pak), "VRoid Avatars mod file present" if os.path.isfile(runtime_pak)
+                   else "VRoid Avatars mod file missing from " + mods_dir()))
+    active = active_mod_uuids()
+    if active is None:
+        checks.append((False, "The game's mod list (modsettings.lsx) was not found: start the game once"))
+    else:
+        checks.append((runtime_uuid in active, "VRoid Avatars mod active in the game's mod list" if runtime_uuid in active
+                       else "VRoid Avatars mod is NOT active in the game's mod list (the game may have rewritten it; "
+                            "build again with the game closed)"))
+    avatars = installed_avatars()
+    if not avatars:
+        checks.append((False, "No avatar is installed"))
+    for d in avatars:
+        on = active is not None and d.get("ModUUID") in active
+        checks.append((on, "Avatar '%s' (%s body) %s" % (d.get("Name"), d.get("BodyType"),
+                                                         "active" if on else "is NOT active in the game's mod list")))
+    assigned = assignments()
+    ids = {d.get("Id"): d.get("Name") for d in avatars}
+    if not assigned:
+        checks.append((False, "No character is set to use an avatar (choose one when building, or F10 in game)"))
+    for key, aid in assigned.items():
+        ok = aid in ids
+        checks.append((ok, "%s uses '%s'%s" % (names.get(key, "Character " + key), ids.get(aid, aid),
+                                              "" if ok else " (that avatar is not installed)")))
+    logs, newest = [], None
+    for path in game_log_paths():
+        if os.path.isfile(path):
+            t = os.path.getmtime(path)
+            newest = max(newest or t, t)
+            with open(path, encoding="utf-8", errors="replace") as f:
+                logs.append("---- %s (written %s)\n%s" % (os.path.basename(path),
+                                                         time.strftime("%Y-%m-%d %H:%M", time.localtime(t)), f.read()))
+    if newest is None:
+        checks.append((False, "The in-game mod has not run yet: no game log was found. If you already loaded a save, "
+                              "the Script Extender or the mod was not loaded by the game."))
+    else:
+        checks.append((True, "The in-game mod ran (last log written %s)" % time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(newest))))
+    if game_running():
+        checks.append((False, "Baldur's Gate 3 is running: changes made now apply after you restart the game"))
+    return checks, "\n\n".join(logs)

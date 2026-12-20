@@ -4,7 +4,7 @@
 
 VRA = VRA or {}
 VRA.ModUUID = "e8cc6df1-1331-4003-8155-d4c91f1290cc"
-VRA.Version = "1.0.0"
+VRA.Version = "1.2.0"
 VRA.LogLines = VRA.LogLines or {}
 
 local function fmt(...)
@@ -16,18 +16,40 @@ local function fmt(...)
     return table.concat(parts, " ")
 end
 
+-- The log is also written to a file, so the avatar maker program can show what
+-- happened in game: %LOCALAPPDATA%\Larian Studios\Baldur's Gate 3\Script Extender\
+-- VRoidAvatars\ServerLog.txt and ClientLog.txt
+local flushPending = false
+local function logFile()
+    local ok, server = pcall(Ext.IsServer)
+    return (ok and server) and "VRoidAvatars/ServerLog.txt" or "VRoidAvatars/ClientLog.txt"
+end
+
+function VRA.FlushLog()
+    flushPending = false
+    pcall(Ext.IO.SaveFile, logFile(), table.concat(VRA.LogLines, "\n") .. "\n")
+end
+
+local function addLine(line)
+    table.insert(VRA.LogLines, line)
+    if #VRA.LogLines > 300 then table.remove(VRA.LogLines, 1) end
+    if not flushPending then
+        flushPending = true
+        local ok = pcall(Ext.Timer.WaitFor, 500, VRA.FlushLog)
+        if not ok then VRA.FlushLog() end
+    end
+end
+
 function VRA.Log(...)
     local line = "[VRoidAvatars] " .. fmt(...)
     Ext.Utils.Print(line)
-    table.insert(VRA.LogLines, line)
-    if #VRA.LogLines > 200 then table.remove(VRA.LogLines, 1) end
+    addLine(line)
 end
 
 function VRA.Warn(...)
     local line = "[VRoidAvatars] WARNING: " .. fmt(...)
     Ext.Utils.PrintWarning(line)
-    table.insert(VRA.LogLines, line)
-    if #VRA.LogLines > 200 then table.remove(VRA.LogLines, 1) end
+    addLine(line)
 end
 
 function VRA.Try(label, fn, ...)

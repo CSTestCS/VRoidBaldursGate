@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import builder, game, gamedata, lspk, preview, tools
 
 APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 
 SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
          ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
@@ -265,6 +265,7 @@ class App(tk.Tk):
         side.grid(row=0, column=1, sticky="n", padx=(6, 0))
         ttk.Button(side, text="Remove", command=self.remove_selected).pack(fill="x")
         ttk.Button(side, text="Refresh", command=self.refresh_installed).pack(fill="x", pady=(4, 0))
+        ttk.Button(side, text="Check game / show game log", command=self.show_diagnosis).pack(fill="x", pady=(4, 0))
         ttk.Label(outer, text="Only the chosen character changes. In game, F10 lets you move avatars to other "
                               "characters. Turn on subtitles and speaker names in the game options for lip sync.",
                   foreground="#555", wraplength=720).grid(
@@ -563,6 +564,30 @@ class App(tk.Tk):
             self.refresh_installed()
             self.log("Removed %s." % d.get("Name"))
 
+    def diagnosis(self):
+        names = {c["Uuid"]: c["Name"] for c in self.characters}
+        return game.diagnose(self.game_dir.get(), builder.RUNTIME_MOD[2], names)
+
+    def show_diagnosis(self):
+        checks, logs = self.diagnosis()
+        win = tk.Toplevel(self)
+        win.title("Game check – " + APP_NAME)
+        win.geometry("820x560")
+        txt = tk.Text(win, wrap="word", font=("Consolas", 9))
+        sb = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(fill="both", expand=True)
+        txt.tag_configure("ok", foreground="#070")
+        txt.tag_configure("bad", foreground="#b00", font=("Consolas", 9, "bold"))
+        txt.insert("end", "Checks\n")
+        for ok, text in checks:
+            txt.insert("end", ("  OK   " if ok else "  !!   ") + text + "\n", "ok" if ok else "bad")
+        txt.insert("end", "\nLog written by the in-game mod (newest session)\n\n" + (logs or "(none yet)\n"))
+        txt.configure(state="disabled")
+        self._diag_window = win
+        return checks
+
     # ------------------------------------------------------------------ build
     def options(self):
         return {
@@ -583,6 +608,10 @@ class App(tk.Tk):
             return
         if not self.vrm.get() or not os.path.isfile(self.vrm.get()):
             messagebox.showwarning(APP_NAME, "Please choose your VRoid avatar (.vrm) first.")
+            return
+        if game.game_running() and not messagebox.askyesno(
+                APP_NAME, "Baldur's Gate 3 is running. The game rewrites its mod list when it closes, which "
+                          "can switch the new avatar off again.\n\nPlease close the game first. Build anyway?"):
             return
         opts = self.options()
         self.settings.update({k: opts[k] for k in ("vrm", "body_type", "name", "game_dir", "keep_proportions",

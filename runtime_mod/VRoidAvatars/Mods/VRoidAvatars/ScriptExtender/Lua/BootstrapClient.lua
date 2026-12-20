@@ -8,3 +8,5 @@ Ext.Require("Client/Subtitles.lua")
 Ext.Require("Client/Face.lua")
 Ext.Require("Client/UI.lua")
 Ext.Require("Client/Main.lua")
+
+VRA.Log("VRoid Avatars " .. VRA.Version .. " loaded (client)")

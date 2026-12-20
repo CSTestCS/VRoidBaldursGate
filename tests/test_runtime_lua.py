@@ -99,6 +99,10 @@ class Env:
         self.server_entity = None
         self.method_works = {"CacheTemplate": True, "VisualTemplate": True}
         self.cache_mode = "private"
+        self.message_boxes = []
+        self.db_avatars = [OTHER_ID]
+        self.origins = {}        # uuid -> Origin component value ("Generic", "ShadowHeart", ...)
+        self.avatar_tags = set()  # uuids with the Avatar tag component (main characters)
         self.entities = {}
 
     # ---- runtime setup
@@ -159,6 +163,9 @@ class Env:
                 return env.ui_root(lua)
 
             def osi(_, name, *args):
+                if name == "OpenMessageBox":
+                    env.message_boxes.append(args[1])
+                    return None
                 if name == "GetEquippedItem":
                     return "item" if env.equipped.get(args[1]) else None
                 if name == "GetHitpointsPercentage":
@@ -172,7 +179,7 @@ class Env:
                 return lua.table_from([lua.table_from([CHAR])])
 
             def db_avatars(_):   # the player's own character (Tav) is the main character
-                return lua.table_from([lua.table_from([OTHER_ID])])
+                return lua.table_from([lua.table_from([u]) for u in env.db_avatars])
 
         Py.is_server = is_server
         lua.execute(MOCK, Py())
@@ -257,6 +264,10 @@ class Env:
             ent.ServerCharacter = sc
             ent.Uuid = lua.table_from({"EntityUuid": uid})
             ent.GameObjectVisual = lua.table_from({"RootTemplateId": "root-hum-f"})
+            if uid in self.origins:
+                ent.Origin = lua.table_from({"Origin": self.origins[uid]})
+            if uid in self.avatar_tags:
+                ent.Avatar = lua.table_from({})
 
             def create_component(self_, name, ent=ent):
                 ent[name] = lua.eval("{ Visual = { Visuals = {'head','hair'}, Elements = {} } }")
@@ -433,6 +444,50 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
         self.assertIsNone(self.env.server_entity.AppearanceOverride)
         self.assertEqual(list(self.state().keys()), [OTHER_ID])
+
+    def start_level(self, seconds=6):
+        for fn in self.env.osiris["server"]["LevelGameplayStarted"]:
+            fn("level", 0)
+        self.env.run(seconds)
+
+    def assign_to_tav(self):
+        self.env.saved["VRoidAvatars/Settings.json"] = json.dumps({"GlobalAssignments": {"@Tav": "Test_1234"}})
+        self.env.server.globals().VRA.LoadSettings()
+
+    def test_tav_found_by_origin_component(self):
+        # the game's own components identify Tav even when DB_Avatars is empty
+        self.env.db_avatars = []
+        self.env.origins = {CHAR_ID: "ShadowHeart", OTHER_ID: "Generic"}
+        self.env.avatar_tags = {CHAR_ID, OTHER_ID}   # both main characters (e.g. multiplayer)
+        self.assign_to_tav()
+        self.start_level()
+        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "tp-0")
+        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assertEqual(self.env.message_boxes, [])
+        log = self.env.saved.get("VRoidAvatars/ServerLog.txt", "")
+        self.assertIn("main character, origin Generic = your own character", log)
+        self.assertIn("origin ShadowHeart", log)
+
+    def test_hireling_is_not_tav(self):
+        self.env.db_avatars = []
+        self.env.origins = {CHAR_ID: "ShadowHeart", OTHER_ID: "Generic"}
+        self.env.avatar_tags = set()                 # OTHER is a hireling: Generic, not a main character
+        self.assign_to_tav()
+        self.start_level()
+        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "root-hum-f")
+        # the player is told on screen, and the log explains it
+        self.assertEqual(len(self.env.message_boxes), 1, self.env.message_boxes)
+        self.assertIn("could not be identified", self.env.message_boxes[0])
+        self.assertIn("F10", self.env.message_boxes[0])
+
+    def test_log_file_written(self):
+        self.start_level()
+        server = self.env.saved.get("VRoidAvatars/ServerLog.txt", "")
+        client = self.env.saved.get("VRoidAvatars/ClientLog.txt", "")
+        self.assertIn("loaded (server)", server)
+        self.assertIn("running; applying avatars", server)
+        self.assertIn("No avatar is assigned", server)
+        self.assertIn("loaded (client)", client)
 
     def test_equipment_changes_parts(self):
         self.assign()

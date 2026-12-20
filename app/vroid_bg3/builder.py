@@ -16,7 +16,7 @@ from . import dds, fitting, game, gamedata, lspk, lsx, tools
 from . import gltf as G
 from . import vrm as vrmlib
 
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (1 << 47)))
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (2 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 

@@ -32,8 +32,30 @@ local function dbHas(db, uuid)
     return found
 end
 
+-- Origins whose character is the player's own creation (custom Tav, The Dark Urge).
+local OWN_ORIGINS = { Generic = true, DarkUrge = true, Custom = true }
+
+-- Returns isOwn, explanation. Uses the character's Origin component ("Generic" for a
+-- custom Tav, "ShadowHeart" for Shadowheart, ...) and the Avatar tag that main
+-- characters carry; Osiris databases are only a fallback.
 function S.IsPlayersOwnCharacter(uuid)
-    return Osi.DB_Avatars ~= nil and dbHas(Osi.DB_Avatars, uuid) and not dbHas(Osi.DB_Origins, uuid)
+    local e = Ext.Entity.Get(uuid)
+    local origin, isAvatar
+    if e then
+        pcall(function() if e.Origin then origin = tostring(e.Origin.Origin) end end)
+        pcall(function() isAvatar = e.Avatar ~= nil end)
+    end
+    if isAvatar == nil or isAvatar == false then
+        if dbHas(Osi.DB_Avatars, uuid) then isAvatar = true end
+    end
+    if origin ~= nil and origin ~= "" then
+        if not OWN_ORIGINS[origin] then return false, "origin " .. origin end
+        if isAvatar then return true, "main character, origin " .. origin end
+        -- origin "Generic" but not a main character: a hireling, unless nothing marks main characters
+        return false, "origin " .. origin .. ", not a main character"
+    end
+    if isAvatar and not dbHas(Osi.DB_Origins, uuid) then return true, "main character" end
+    return false, "not a main character"
 end
 
 -- Effective assignment: per-save choice first, then the "every save" default.
@@ -43,7 +65,7 @@ function S.GetAssignment(uuid)
     if a ~= nil then return a end
     local g = VRA.Settings.GlobalAssignments[uuid]
     if g ~= nil then return g end
-    if VRA.Settings.GlobalAssignments[S.PlayerKey] and S.IsPlayersOwnCharacter(uuid) then
+    if VRA.Settings.GlobalAssignments[S.PlayerKey] and (S.IsPlayersOwnCharacter(uuid)) then
         return VRA.Settings.GlobalAssignments[S.PlayerKey]
     end
     return nil
@@ -83,15 +105,49 @@ function S.ListCharacters()
     return list
 end
 
-function S.ApplyAll()
-    for _, c in ipairs(S.ListCharacters()) do
+function S.ApplyAll(report)
+    local chars = S.ListCharacters()
+    local wantOwn = VRA.Settings.GlobalAssignments[S.PlayerKey]
+    local foundOwn, problems = false, {}
+    if report then
+        local n = 0
+        for k, v in pairs(VRA.Settings.GlobalAssignments) do n = n + 1; VRA.Log("Assignment (every save): " .. k .. " -> " .. tostring(v)) end
+        if n == 0 then VRA.Log("No avatar is assigned to anyone yet (choose one in the avatar maker or with F10)") end
+        VRA.Log(#VRA.AvatarOrder .. " avatar pack(s) installed: " .. table.concat(VRA.AvatarOrder, ", "))
+    end
+    for _, c in ipairs(chars) do
+        if report then
+            local own, why = S.IsPlayersOwnCharacter(c.Uuid)
+            VRA.Log("Character " .. c.Name .. " (" .. c.Uuid .. "): " .. why .. (own and " = your own character" or "")
+                    .. "; avatar: " .. tostring(c.Avatar or "none"))
+            if own then foundOwn = true end
+        end
         if c.Avatar then
-            if Ext.Entity.Get(c.Uuid) then VRA.Apply.Character(c.Uuid, c.Avatar) end
+            if Ext.Entity.Get(c.Uuid) then
+                local ok, msg = VRA.Apply.Character(c.Uuid, c.Avatar)
+                if not ok then problems[#problems + 1] = c.Name .. ": " .. tostring(msg) end
+            end
         elseif VRA.Applied[c.Uuid] then
             VRA.Apply.Revert(c.Uuid)
         end
     end
+    if report and wantOwn and not foundOwn then
+        problems[#problems + 1] = "your own character could not be identified"
+        VRA.Warn("An avatar is assigned to your own character, but none of the party was recognised as it")
+    end
     S.BroadcastState()
+    return problems
+end
+
+-- Tell the player on screen when an avatar could not be applied.
+function S.Notify(text)
+    VRA.Warn(text)
+    pcall(function()
+        for _, row in ipairs(Osi.DB_Players:Get(nil)) do
+            Osi.OpenMessageBox(row[1], text)
+            break
+        end
+    end)
 end
 
 function S.BroadcastState()
@@ -247,12 +303,18 @@ end)
 -- (Re)apply everything once the level is running, and on every load. Before that,
 -- anyone showing an avatar they were not given gets their own look back.
 local function onLevelStart()
+    VRA.Log("Level started; loading settings")
     VRA.LoadSettings()
     VRA.ScanAvatars()
     VRA.Applied = {}
     Ext.Timer.WaitFor(1500, function()
+        VRA.Log("VRoid Avatars " .. VRA.Version .. " running; applying avatars")
         VRA.Apply.Repair(function(uuid) return S.GetAssignment(uuid) ~= nil end)
-        S.ApplyAll()
+        local problems = S.ApplyAll(true)
+        if #problems > 0 then
+            S.Notify("VRoid Avatars: " .. table.concat(problems, "; ")
+                     .. ". Press F10 > Characters to choose the avatar's character, or see the avatar maker's game log.")
+        end
     end)
 end
 Ext.Osiris.RegisterListener("LevelGameplayStarted", 2, "after", function() onLevelStart() end)
