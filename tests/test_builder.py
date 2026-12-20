@@ -343,6 +343,12 @@ def make_fake_game(root):
         body = f.read()
     with open(os.path.join(glbs, "head" + ext), "rb") as f:
         head = f.read()
+    if not real:
+        # The game's real models are compressed: reading them needs the game's own
+        # granny2.dll (in its bin folder), which the stand-in converter checks for.
+        body, head = b"GRANNY-COMPRESSED:" + body, b"GRANNY-COMPRESSED:" + head
+        with open(os.path.join(game, "bin", "granny2.dll"), "wb") as f:
+            f.write(b"MZ stand-in")
     lspk.write_package(os.path.join(data, "Models.pak"), [
         (MODEL_DIR + "/HUM_F_NKD_Body_A.GR2", body),
         (MODEL_DIR + "/HUM_F_NKD_Head_A.GR2", head),
@@ -353,11 +359,13 @@ def make_fake_game(root):
     if sys.platform == "win32":
         divine = os.path.join(root, "Divine.cmd")
         with open(divine, "w") as f:
-            f.write('@"%s" "%s" %%*\r\n' % (sys.executable, os.path.join(HERE, "fake_divine.py")))
+            f.write('@set "FAKE_DIVINE_DIR=%%~dp0"\r\n@"%s" "%s" %%*\r\n'
+                    % (sys.executable, os.path.join(HERE, "fake_divine.py")))
     else:
         divine = os.path.join(root, "Divine.exe")
         with open(divine, "w") as f:
-            f.write("#!/bin/sh\nexec \"%s\" \"%s\" \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_divine.py")))
+            f.write("#!/bin/sh\nFAKE_DIVINE_DIR=\"$(dirname \"$0\")\" exec \"%s\" \"%s\" \"$@\"\n"
+                    % (sys.executable, os.path.join(HERE, "fake_divine.py")))
         os.chmod(divine, os.stat(divine).st_mode | stat.S_IEXEC)
     return game, divine, _profile(root)
 
@@ -513,6 +521,63 @@ def to_text_formats(files, root):
     return out
 
 
+def check_granny(vrm):
+    """The game's models are compressed and need granny2.dll. When the game folder has
+    none, the program downloads it (LSLib v1.15.13); if that fails, the build stops with
+    a clear message. The download is served from a local zip here."""
+    import functools
+    import hashlib
+    import urllib.request
+    import zipfile
+
+    def fresh():
+        root = tempfile.mkdtemp(prefix="vroidtest_granny_")
+        game_dir, divine, local = make_fake_game(root)
+        os.remove(os.path.join(game_dir, "bin", "granny2.dll"))
+        os.environ["LOCALAPPDATA"] = local
+        _info, parts = build.part_options(vrm)
+        return root, divine, {"vrm": vrm, "body_type": "HUM_F", "name": "Granny Test",
+                              "out_dir": os.path.join(root, "out"), "game_dir": game_dir,
+                              "divine": divine, "parts": parts, "install": False}
+
+    original = tools.download_granny
+    try:
+        # 1. no granny2.dll anywhere and the download fails: clear message
+        root, divine, opts = fresh()
+        tools.download_granny = lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))
+        try:
+            build.Builder(opts, lambda m: print("[build]", m)).run()
+            raise AssertionError("the build should fail without granny2.dll")
+        except tools.ToolError as e:
+            msg = str(e)
+            assert "granny2.dll" in msg and "automatically" in msg, msg
+            print("missing granny2.dll reported clearly:", msg.splitlines()[0][:100])
+
+        # 2. downloaded from the release zip, checked against its fingerprint
+        dll = b"MZ stand-in granny"
+        zpath = os.path.join(root, "ExportTool-v1.15.13.zip")
+        with zipfile.ZipFile(zpath, "w") as z:
+            z.writestr("ExportTool-v1.15.13/granny2.dll", dll)
+            z.writestr("ExportTool-v1.15.13/Tools/granny2.dll", dll)
+            z.writestr("ExportTool-v1.15.13/Tools/Divine.exe", b"x")
+        url = "file:" + urllib.request.pathname2url(os.path.abspath(zpath))
+        # a file that does not match the fingerprint is refused
+        try:
+            original(os.path.join(root, "refused"), print, url=url)
+            raise AssertionError("a granny2.dll with the wrong fingerprint was accepted")
+        except tools.ToolError as e:
+            assert "not the expected file" in str(e), e
+        assert not os.path.exists(os.path.join(root, "refused", "granny2.dll"))
+        root, divine, opts = fresh()
+        tools.download_granny = functools.partial(original, url=url, sha256=hashlib.sha256(dll).hexdigest())
+        result = build.Builder(opts, lambda m: print("[build]", m)).run()
+        with open(os.path.join(os.path.dirname(divine), "granny2.dll"), "rb") as f:
+            assert f.read() == dll
+        print("granny2.dll downloaded and used:", result["message"][:60])
+    finally:
+        tools.download_granny = original
+
+
 def run(vrm, keep=True):
     root = tempfile.mkdtemp(prefix="vroidtest_")
     game_dir, divine, local = make_fake_game(root)
@@ -528,6 +593,9 @@ def run(vrm, keep=True):
             "runtime_pak": RUNTIME_PAK}
     result = build.Builder(opts, lambda m: print("[build]", m)).run()
     print(result["message"])
+    if not os.environ.get("REAL_DIVINE"):
+        # the game's granny2.dll was put next to the converter, where Windows looks first
+        assert os.path.isfile(os.path.join(os.path.dirname(divine), "granny2.dll")), "granny2.dll not provided"
 
     files = lspk.read_package(result["pak"])
     if os.environ.get("REAL_DIVINE"):
@@ -606,4 +674,6 @@ def run(vrm, keep=True):
 
 
 if __name__ == "__main__":
+    if not os.environ.get("REAL_DIVINE"):
+        check_granny(sys.argv[1])
     run(sys.argv[1], keep="--shared-skeleton" not in sys.argv)

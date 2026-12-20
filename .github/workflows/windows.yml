@@ -57,6 +57,9 @@ jobs:
           Run "Download LSLib the way the program does" {
             python -c "import sys; sys.path.insert(0,'app'); from vroid_bg3 import tools; print(tools.ensure_lslib())"
           }
+          Run "Download granny2.dll next to Divine.exe the way the program does" {
+            python -c "import sys, os; sys.path.insert(0,'app'); from vroid_bg3 import tools; d=tools.Divine(tools.find_divine(), print); p=d.use_game(''); print(p); assert p and os.path.getsize(p) > 500000 and os.path.dirname(p) == os.path.dirname(os.path.abspath(d.exe))"
+          }
           Run "Download the Script Extender the way the program does" {
             python -c "import sys, os, tempfile; sys.path.insert(0,'app'); from vroid_bg3 import tools; d=tempfile.mkdtemp(); print(tools.install_script_extender(d)); assert os.path.getsize(os.path.join(d,'DWrite.dll')) > 10000"
           }

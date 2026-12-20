@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "app", "vroid_bg3"))
 import lspk  # noqa: E402
 
 LOG = os.environ.get("FAKE_DIVINE_LOG")
+COMPRESSED = b"GRANNY-COMPRESSED:"  # marks a fake game model that needs granny2.dll
 
 
 def log(msg):
@@ -109,7 +110,18 @@ def main():
         if a.get("i") == "glb":
             check_glb(a["s"])
         os.makedirs(os.path.dirname(os.path.abspath(a["d"])), exist_ok=True)
-        shutil.copy(a["s"], a["d"])
+        with open(a["s"], "rb") as f:
+            data = f.read()
+        if data.startswith(COMPRESSED):
+            # like the game's real models: LSLib loads granny2.dll the way Windows does,
+            # from its own folder first, then PATH
+            dirs = [os.environ.get("FAKE_DIVINE_DIR", "")] + os.environ.get("PATH", "").split(os.pathsep)
+            if not any(d and os.path.isfile(os.path.join(d, "granny2.dll")) for d in dirs):
+                print("[FATAL] Export failed: Granny2.dll is required for compressed GR2 files.")
+                return 1
+            data = data[len(COMPRESSED):]
+        with open(a["d"], "wb") as f:
+            f.write(data)
     else:
         print("[FATAL] unknown action %s" % action)
         return 1

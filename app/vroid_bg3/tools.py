@@ -182,6 +182,62 @@ DOTNET_MISSING = ("install or update .NET", "hostfxr", "You must install", "fram
                   "Framework: 'Microsoft.NETCore.App'")
 
 
+GRANNY_DLL = "granny2.dll"
+# LSLib needs granny2.dll to read the game's compressed GR2 models. Newer LSLib
+# releases no longer include it (licensing), so it is taken from Norbyte's own
+# LSLib v1.15.13 release, as the BG3 modding wiki recommends, and checked against
+# this fingerprint before use.
+GRANNY_ZIP = "https://github.com/Norbyte/lslib/releases/download/v1.15.13/ExportTool-v1.15.13.zip"
+GRANNY_SHA256 = "93e29135af0f8cb08a9cf95bad69f7b6a13acee82d689d1086312fe1135f2af6"
+
+
+def download_granny(dest_dir, log=print, progress=None, url=GRANNY_ZIP, sha256=GRANNY_SHA256):
+    """Put granny2.dll from the LSLib v1.15.13 release into dest_dir. Returns its path."""
+    import hashlib
+    import tempfile
+    log("Downloading granny2.dll (from LSLib v1.15.13, one time only)...")
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        _download(url, tmp, progress)
+        with zipfile.ZipFile(tmp) as z:
+            names = [n for n in z.namelist() if n.replace("\\", "/").split("/")[-1].lower() == GRANNY_DLL]
+            if not names:
+                raise ToolError("The LSLib v1.15.13 download does not contain granny2.dll.")
+            data = z.read(sorted(names, key=len)[0])
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    if sha256 and hashlib.sha256(data).hexdigest() != sha256:
+        raise ToolError("The downloaded granny2.dll is not the expected file; it was not used.")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, GRANNY_DLL)
+    with open(dest, "wb") as f:
+        f.write(data)
+    return dest
+
+
+def find_granny(game_dir):
+    """The game's own granny2.dll (Baldur's Gate 3 ships it in its bin folder), or None.
+    LSLib needs it to read the game's compressed GR2 models."""
+    if not game_dir or not os.path.isdir(game_dir):
+        return None
+    for d in (os.path.join(game_dir, "bin"), os.path.join(game_dir, "bin", "x64"), game_dir):
+        if os.path.isdir(d):
+            for fn in os.listdir(d):
+                if fn.lower() == GRANNY_DLL:
+                    return os.path.join(d, fn)
+    top = os.path.normpath(game_dir).count(os.sep)
+    for base, dirs, files in os.walk(game_dir):
+        dirs[:] = [x for x in dirs if x.lower() != "data"] if os.path.normpath(base).count(os.sep) - top < 3 else []
+        for fn in files:
+            if fn.lower() == GRANNY_DLL:
+                return os.path.join(base, fn)
+    return None
+
+
 class Divine:
     """Thin wrapper around Divine.exe (LSLib command line)."""
 
@@ -190,12 +246,40 @@ class Divine:
             raise ToolError("LSLib (Divine.exe) is not set up.")
         self.exe = exe
         self.log = log
+        self.extra_path = None
         if os.environ.get("VROID_FORCE_PRIVATE_DOTNET") and sys.platform == "win32" \
                 and not os.path.isdir(os.path.join(dotnet_dir(), "host", "fxr")):
             install_private_dotnet(exe, log)
 
+    def use_game(self, game_dir):
+        """Make sure LSLib can load granny2.dll (needed for the game's compressed models).
+        Windows looks for it next to Divine.exe first, so it is put there: from the game
+        folder if the game has one, otherwise downloaded once from LSLib v1.15.13."""
+        self.game_dir = game_dir
+        here = os.path.dirname(os.path.abspath(self.exe))
+        dest = os.path.join(here, GRANNY_DLL)
+        if os.path.isfile(dest):
+            return dest
+        dll = find_granny(game_dir)
+        if dll is not None:
+            self.extra_path = os.path.dirname(dll)
+            try:
+                shutil.copy2(dll, dest)
+                self.log("Using the game's granny2.dll for LSLib")
+                return dest
+            except OSError as e:
+                self.log("Could not copy granny2.dll next to LSLib (%s); using it from the game folder" % e)
+                return dll
+        try:
+            return download_granny(here, self.log)
+        except Exception as e:
+            self.log("Could not get granny2.dll (%s)" % e)
+            return None
+
     def _env(self):
         env = dict(os.environ)
+        if self.extra_path:
+            env["PATH"] = self.extra_path + os.pathsep + env.get("PATH", "")
         d = dotnet_dir()
         if os.path.isdir(os.path.join(d, "host", "fxr")):
             env["DOTNET_ROOT"] = d
@@ -216,6 +300,13 @@ class Divine:
                 and not os.path.isdir(os.path.join(dotnet_dir(), "host", "fxr")):
             install_private_dotnet(self.exe, self.log)
             code, out = self._call(args)
+        if (code != 0 or "[FATAL]" in out) and "granny2.dll" in out.lower():
+            raise ToolError("LSLib needs granny2.dll to read the game's compressed models, and it could not be "
+                            "loaded. The program downloads it automatically from LSLib v1.15.13 (github.com/Norbyte/"
+                            "lslib); check your internet connection and try again, or put granny2.dll next to "
+                            "Divine.exe in %s.\n\nDetails: %s"
+                            % (os.path.dirname(os.path.abspath(self.exe)),
+                               next((l for l in out.splitlines() if "granny" in l.lower()), out[:300]).strip()))
         if code != 0 or "[FATAL]" in out:
             if any(k in out for k in DOTNET_MISSING):
                 raise ToolError("LSLib could not start because the .NET runtime is missing or could not be "

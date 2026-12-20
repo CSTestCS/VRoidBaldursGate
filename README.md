@@ -117,6 +117,11 @@ own, for BG3 Mod Manager (the program installs it automatically).
 
 ## Troubleshooting
 
+* **"Granny2.dll is required for compressed GR2 files"** (version 1.2.0 and older): the game's
+  models are compressed and LSLib needs granny2.dll to read them. Since 1.2.1 the program gets it
+  by itself: from the game folder if present, otherwise once from Norbyte's LSLib v1.15.13 release
+  (checked against a fixed fingerprint). If that download is blocked, put granny2.dll from that
+  release next to Divine.exe in `%LOCALAPPDATA%\VRoidBG3Builder\lslib\...\Tools`.
 * **Avatar doesn't appear**: in the F10 window open *Diagnostics*, press *Re-apply all avatars*;
   in *Characters* try the other *Method*. The Script Extender's console (and the mod's log in
   *Diagnostics*) shows what happened.
@@ -138,5 +143,5 @@ own, for BG3 Mod Manager (the program installs it automatically).
   `python tests/test_runtime_lua.py` (needs `lupa`).
 
 Credits: Norbyte's [BG3 Script Extender](https://github.com/Norbyte/bg3se) and
-[LSLib](https://github.com/Norbyte/lslib) (downloaded by the program, not bundled), the BG3
+[LSLib](https://github.com/Norbyte/lslib) (downloaded by the program, not bundled; granny2.dll comes from LSLib v1.15.13), the BG3
 modding community wiki, and pixiv's VRM specification.

@@ -95,6 +95,7 @@ class Builder:
         t0 = time.time()
         info = vrmlib.VrmInfo(o["vrm"])
         self.divine = o["divine"] if isinstance(o["divine"], tools.Divine) else tools.Divine(o["divine"])
+        self.divine.use_game(o["game_dir"])  # the game's granny2.dll, for its compressed models
         gd = gamedata.GameData(self.divine, o["game_dir"], os.path.join(tools.tools_dir(), "cache"), self.log)
         self.gd = gd
         self.character = self.resolve_character(gd)
