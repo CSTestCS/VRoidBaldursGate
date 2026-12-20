@@ -39,6 +39,14 @@ def main(vrm, shots=None):
     app.geometry("900x900+0+0")
     app.update()
     assert "Found" in app.game_status.cget("text"), app.game_status.cget("text")
+    # the user replaces Shadowheart only; her body type is filled in and locked
+    assert "Shadowheart" in app.char_combo.cget("values"), app.char_combo.cget("values")
+    app.character.set("Shadowheart")
+    app._on_character()
+    app.body.set(gui.BODY_LABELS[1])     # stale choice must be overridden by the character
+    app._on_character()
+    assert app.body.get().startswith("HUM_F "), app.body.get()
+    assert str(app.body_combo.cget("state")) == "disabled"
     app.load_vrm(vrm)
     app.update()
     rows = app.tree.get_children()
@@ -75,6 +83,16 @@ def main(vrm, shots=None):
     assert "installed" in app.game_status.cget("text")
     mods = os.listdir(os.path.join(local, "Larian Studios", "Baldur's Gate 3", "Mods"))
     assert "VRoidAvatars.pak" in mods, mods
+    # only Shadowheart is assigned, in the in-game mod's settings
+    assigned = gui.game.assignments()
+    assert assigned == {tb.SHADOWHEART: installed[0]["Id"]}, assigned
+    assert installed[0]["Character"] == "Shadowheart", installed[0].get("Character")
+    assert "Shadowheart" in app.installed.get(0), app.installed.get(0)
+    assert "automatically" in boxes[-1][1], boxes[-1]
+    # the character list now comes from the game's own data
+    chars = {c["Name"]: c for c in app.characters}
+    assert chars["Karlach"]["BodyType"] == "TIF_FS" and chars["Shadowheart"]["BodyType"] == "HUM_F", chars
+    assert "Generic" not in chars and app.character.get() == "Shadowheart"
 
     app.installed.selection_set(0)
     app.remove_selected()
@@ -82,6 +100,7 @@ def main(vrm, shots=None):
     assert not gui.game.installed_avatars()
     ms = open(gui.game.modsettings_path(), encoding="utf-8").read()
     assert installed[0]["ModUUID"] not in ms
+    assert gui.game.assignments() == {}, gui.game.assignments()
     app.destroy()
     assert gui.selftest([vrm]) == 0
     print("GUI OK", root)

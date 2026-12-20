@@ -19,14 +19,14 @@ sys.path.insert(0, os.path.join(ROOT, "app"))
 from vroid_bg3 import lspk  # noqa: E402
 
 MOD_UUID = "e8cc6df1-1331-4003-8155-d4c91f1290cc"
-VERSION = "1.0.0.0"
+VERSION = "1.1.0.0"
 
 
 def build_mod(dist):
     pak = os.path.join(dist, "VRoidAvatars.pak")
     lspk.write_package(pak, lspk.collect_folder(os.path.join(ROOT, "runtime_mod", "VRoidAvatars")))
     info = {"Mods": [{"Author": "VRoidBaldursGate", "Name": "VRoid Avatars", "Folder": "VRoidAvatars",
-                      "Version": VERSION, "Description": "Replace any character with a VRoid avatar.",
+                      "Version": VERSION, "Description": "Replace chosen characters with VRoid avatars.",
                       "UUID": MOD_UUID, "Created": time.strftime("%Y-%m-%dT%H:%M:%S"), "Dependencies": [],
                       "Group": MOD_UUID}], "MD5": ""}
     with zipfile.ZipFile(os.path.join(dist, "VRoidAvatars.zip"), "w", zipfile.ZIP_DEFLATED) as z:

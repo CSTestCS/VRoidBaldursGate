@@ -18,12 +18,35 @@ local function setSaveAssignment(uuid, avatarId)
     vars.Assignments = a -- reassign the whole table so the change is persisted
 end
 
+-- "@Tav" in the assignments means the player's own character(s): the main
+-- characters (DB_Avatars) that are not origin characters.
+S.PlayerKey = "@Tav"
+
+local function dbHas(db, uuid)
+    local found = false
+    pcall(function()
+        for _, row in ipairs(db:Get(nil)) do
+            if VRA.Guid(row[1]) == uuid then found = true end
+        end
+    end)
+    return found
+end
+
+function S.IsPlayersOwnCharacter(uuid)
+    return Osi.DB_Avatars ~= nil and dbHas(Osi.DB_Avatars, uuid) and not dbHas(Osi.DB_Origins, uuid)
+end
+
 -- Effective assignment: per-save choice first, then the "every save" default.
 function S.GetAssignment(uuid)
     local a = saveAssignments()[uuid]
     if a == "" then return nil end -- explicitly cleared in this save
     if a ~= nil then return a end
-    return VRA.Settings.GlobalAssignments[uuid]
+    local g = VRA.Settings.GlobalAssignments[uuid]
+    if g ~= nil then return g end
+    if VRA.Settings.GlobalAssignments[S.PlayerKey] and S.IsPlayersOwnCharacter(uuid) then
+        return VRA.Settings.GlobalAssignments[S.PlayerKey]
+    end
+    return nil
 end
 
 local function displayName(uuid)
@@ -52,7 +75,9 @@ function S.ListCharacters()
     pcall(function()
         for _, row in ipairs(Osi.DB_Origins:Get(nil)) do add(row[1], "Origin") end
     end)
-    for uuid, _ in pairs(VRA.Settings.GlobalAssignments) do add(uuid, "Assigned") end
+    for uuid, _ in pairs(VRA.Settings.GlobalAssignments) do
+        if uuid:sub(1, 1) ~= "@" then add(uuid, "Assigned") end
+    end
     for uuid, _ in pairs(saveAssignments()) do add(uuid, "Assigned") end
     table.sort(list, function(a, b) return a.Name < b.Name end)
     return list
@@ -100,6 +125,7 @@ VRA.Net.On("VerifyResult", function(data)
     st.Verified = data.Ok == true
     if st.Verified then
         VRA.Log("Avatar verified on " .. data.Uuid .. " (" .. st.Method .. ")")
+        VRA.Apply.RememberMethod(data.Uuid, st.Method)
     elseif VRA.Settings.Method == "Auto" then
         VRA.Warn("Avatar not visible on " .. data.Uuid .. " after " .. st.Method .. "; trying the next method")
         VRA.Apply.TryNextMethod(data.Uuid)
@@ -218,12 +244,16 @@ Ext.Events.Tick:Subscribe(function(e)
     VRA.Net.Broadcast("Mood", { Moods = moods })
 end)
 
--- (Re)apply everything once the level is running, and on every load.
+-- (Re)apply everything once the level is running, and on every load. Before that,
+-- anyone showing an avatar they were not given gets their own look back.
 local function onLevelStart()
     VRA.LoadSettings()
     VRA.ScanAvatars()
     VRA.Applied = {}
-    Ext.Timer.WaitFor(1500, function() S.ApplyAll() end)
+    Ext.Timer.WaitFor(1500, function()
+        VRA.Apply.Repair(function(uuid) return S.GetAssignment(uuid) ~= nil end)
+        S.ApplyAll()
+    end)
 end
 Ext.Osiris.RegisterListener("LevelGameplayStarted", 2, "after", function() onLevelStart() end)
 Ext.Events.ResetCompleted:Subscribe(function() onLevelStart() end)

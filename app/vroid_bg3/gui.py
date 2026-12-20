@@ -19,7 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import builder, game, gamedata, lspk, tools
 
 APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
          ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
@@ -31,6 +31,12 @@ WHEN = [("Equipped", "while equipped"), ("Empty", "while empty")]
 WHEN_LABEL = dict(WHEN)
 WHEN_ID = {v: k for k, v in WHEN}
 BODY_LABELS = ["%s  -  %s" % (k, v[0]) for k, v in gamedata.BODY_TYPES.items()]
+CHAR_PLAYER = "My own character (Tav / The Dark Urge)"
+CHAR_LATER = "Decide later in game (F10 menu)"
+
+
+def cache_dir():
+    return os.path.join(tools.tools_dir(), "cache")
 
 
 def resource_path(name):
@@ -99,6 +105,8 @@ class App(tk.Tk):
         self.name_var = tk.StringVar(value=self.settings.get("name", ""))
         body = self.settings.get("body_type", "HUM_F")
         self.body = tk.StringVar(value=next((b for b in BODY_LABELS if b.startswith(body + " ")), BODY_LABELS[0]))
+        self.characters = gamedata.known_characters(cache_dir())
+        self.character = tk.StringVar()
         self.height_mode = tk.StringVar(value=self.settings.get("height_mode", "TOTAL"))
         self.height_scale = tk.DoubleVar(value=self.settings.get("height_scale", 1.0))
         self.keep = tk.BooleanVar(value=self.settings.get("keep_proportions", True))
@@ -108,6 +116,7 @@ class App(tk.Tk):
         self.status = tk.StringVar(value="Ready.")
 
         self._build_ui()
+        self._fill_characters(self.settings.get("character_key", ""))
         self.refresh_game_status()
         self.refresh_installed()
         if self.vrm.get() and os.path.isfile(self.vrm.get()):
@@ -139,22 +148,25 @@ class App(tk.Tk):
         ttk.Button(f, text="Browse…", command=self.choose_vrm).grid(row=0, column=2)
         ttk.Label(f, text="Name:").grid(row=1, column=0, sticky="w", pady=(6, 0))
         ttk.Entry(f, textvariable=self.name_var).grid(row=1, column=1, sticky="ew", padx=6, pady=(6, 0))
-        ttk.Label(f, text="Body type to replace:").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        ttk.Combobox(f, textvariable=self.body, values=BODY_LABELS, state="readonly").grid(
-            row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
-        ttk.Label(f, text="Shadowheart: HUM_F · Lae'zel: GTY_F · Astarion/Gale/Wyll: HUM_M · use the body type of "
-                          "the characters you want to replace", foreground="#555", wraplength=560).grid(
-            row=3, column=1, columnspan=2, sticky="w", padx=6)
+        ttk.Label(f, text="Character to replace:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.char_combo = ttk.Combobox(f, textvariable=self.character, state="readonly")
+        self.char_combo.grid(row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
+        self.char_combo.bind("<<ComboboxSelected>>", self._on_character)
+        ttk.Label(f, text="Body type:").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self.body_combo = ttk.Combobox(f, textvariable=self.body, values=BODY_LABELS, state="readonly")
+        self.body_combo.grid(row=3, column=1, sticky="ew", padx=6, pady=(6, 0))
+        self.char_hint = ttk.Label(f, text="", foreground="#555", wraplength=560)
+        self.char_hint.grid(row=4, column=1, columnspan=2, sticky="w", padx=6)
 
         adv = ttk.Frame(f)
-        adv.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        adv.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         ttk.Label(adv, text="Match height by:").pack(side="left")
         ttk.Radiobutton(adv, text="total height", value="TOTAL", variable=self.height_mode).pack(side="left", padx=4)
         ttk.Radiobutton(adv, text="shoulders", value="SHOULDERS", variable=self.height_mode).pack(side="left", padx=4)
         ttk.Label(adv, text="   Extra scale:").pack(side="left")
         ttk.Spinbox(adv, from_=0.5, to=2.0, increment=0.05, width=6, textvariable=self.height_scale).pack(side="left")
         adv2 = ttk.Frame(f)
-        adv2.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        adv2.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         ttk.Checkbutton(adv2, text="Keep the avatar's own proportions", variable=self.keep).pack(side="left")
         ttk.Label(adv2, text="   Blend limb lengths toward the game body:").pack(side="left")
         ttk.Scale(adv2, from_=0.0, to=1.0, variable=self.conform, length=140).pack(side="left", padx=4)
@@ -217,9 +229,49 @@ class App(tk.Tk):
         side.grid(row=0, column=1, sticky="n", padx=(6, 0))
         ttk.Button(side, text="Remove", command=self.remove_selected).pack(fill="x")
         ttk.Button(side, text="Refresh", command=self.refresh_installed).pack(fill="x", pady=(4, 0))
-        ttk.Label(outer, text="In game: press F10 to choose which character uses which avatar. Turn on subtitles "
-                              "and speaker names in the game options for lip sync.", foreground="#555", wraplength=720).grid(
+        ttk.Label(outer, text="Only the chosen character changes. In game, F10 lets you move avatars to other "
+                              "characters. Turn on subtitles and speaker names in the game options for lip sync.",
+                  foreground="#555", wraplength=720).grid(
             row=7, column=0, sticky="w", pady=(6, 0))
+
+    # ------------------------------------------------------------------ characters
+    def _fill_characters(self, key=None):
+        names = [c["Name"] for c in self.characters] + [CHAR_PLAYER, CHAR_LATER]
+        self.char_combo.configure(values=names)
+        if key is None:
+            key = self.character_key()
+        if key == game.PLAYER_KEY:
+            self.character.set(CHAR_PLAYER)
+        elif key:
+            c = next((c for c in self.characters if c["Uuid"] == key), None)
+            self.character.set(c["Name"] if c else CHAR_LATER)
+        elif not self.character.get():
+            self.character.set(CHAR_PLAYER if self.settings.get("character_key") is None else CHAR_LATER)
+        self._on_character()
+
+    def selected_character(self):
+        return next((c for c in self.characters if c["Name"] == self.character.get()), None)
+
+    def character_key(self):
+        if self.character.get() == CHAR_PLAYER:
+            return game.PLAYER_KEY
+        c = self.selected_character()
+        return c["Uuid"] if c else ""
+
+    def _on_character(self, _e=None):
+        c = self.selected_character()
+        if c:
+            self.body.set(next((b for b in BODY_LABELS if b.startswith(c["BodyType"] + " ")), self.body.get()))
+            self.body_combo.configure(state="disabled")
+            self.char_hint.configure(text="Only %s will look like this avatar, in every save." % c["Name"])
+        elif self.character.get() == CHAR_PLAYER:
+            self.body_combo.configure(state="readonly")
+            self.char_hint.configure(text="Only your own main character changes, in every save. Pick the body "
+                                          "type you chose for them in character creation.")
+        else:
+            self.body_combo.configure(state="readonly")
+            self.char_hint.configure(text="Nobody changes until you pick a character in game (F10). The avatar can "
+                                          "only be used by characters with this body type.")
 
     # ------------------------------------------------------------------ helpers
     def log(self, msg):
@@ -256,8 +308,14 @@ class App(tk.Tk):
     def refresh_installed(self):
         self.installed.delete(0, "end")
         self._installed = game.installed_avatars()
+        assigned = game.assignments()
+        names = {c["Uuid"]: c["Name"] for c in self.characters}
+        names[game.PLAYER_KEY] = "your own character"
         for d in self._installed:
-            self.installed.insert("end", "%s   (%s body)" % (d.get("Name", d.get("Id")), d.get("BodyType", "?")))
+            who = [names.get(k, "a character chosen in game") for k, v in assigned.items() if v == d.get("Id")]
+            self.installed.insert("end", "%s   (%s body)   →  %s" % (
+                d.get("Name", d.get("Id")), d.get("BodyType", "?"),
+                ", ".join(who) if who else "not assigned yet (F10 in game)"))
         if not self._installed:
             self.installed.insert("end", "(none yet)")
 
@@ -345,6 +403,8 @@ class App(tk.Tk):
             "keep_proportions": bool(self.keep.get()), "conform": float(self.conform.get()),
             "height_mode": self.height_mode.get(), "height_scale": float(self.height_scale.get() or 1.0),
             "parts": dict(self.parts), "install": True,
+            "character": ({"Key": self.character_key(), "Name": self.character.get()}
+                          if self.character_key() else None),
         }
 
     def build(self):
@@ -359,6 +419,7 @@ class App(tk.Tk):
         opts = self.options()
         self.settings.update({k: opts[k] for k in ("vrm", "body_type", "name", "game_dir", "keep_proportions",
                                                     "conform", "height_mode", "height_scale", "parts")})
+        self.settings["character_key"] = self.character_key()
         save_settings(self.settings)
         self.busy = True
         self.build_btn.configure(state="disabled")
@@ -372,22 +433,27 @@ class App(tk.Tk):
     def _build_thread(self, opts):
         try:
             result = run_build(opts, self.log)
-            self.queue.put(("done", (True, result["message"])))
+            self.queue.put(("done", (True, result["message"], bool(opts.get("character")))))
         except Exception as e:
             self.log(traceback.format_exc())
-            self.queue.put(("done", (False, str(e))))
+            self.queue.put(("done", (False, str(e), False)))
 
-    def _finish(self, ok, msg):
+    def _finish(self, ok, msg, assigned=False):
         self.busy = False
         self.progress.stop()
         self.progress.grid_remove()
         self.build_btn.configure(state="normal")
         self.refresh_game_status()
+        key = self.character_key()
+        self.characters = gamedata.known_characters(cache_dir())  # now read from the game itself
+        self._fill_characters(key)
         self.refresh_installed()
         if ok:
             self.status.set(msg)
-            messagebox.showinfo(APP_NAME, msg + "\n\nStart Baldur's Gate 3, load a save and press F10 to choose "
-                                               "which character uses the avatar.")
+            after = ("Start Baldur's Gate 3 and load a save: the avatar is applied automatically."
+                     if assigned else "Start Baldur's Gate 3, load a save and press F10 to choose which "
+                                      "character uses the avatar.")
+            messagebox.showinfo(APP_NAME, msg + "\n\n" + after)
         else:
             self.status.set("Build failed: " + msg)
             messagebox.showerror(APP_NAME, "The avatar could not be built:\n\n" + msg)

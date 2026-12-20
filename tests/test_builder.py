@@ -275,6 +275,41 @@ def make_banks():
     return doc
 
 
+SHADOWHEART = "3ed74f06-3c60-42dc-83f6-f034cb47c679"
+KARLACH = "2c76687d-93a2-477b-8b18-8a14b549304c"
+RACE_HALFELF, RACE_HIGHHALFELF, RACE_TIEFLING = ("45f4ac10-3c89-4fb2-b37d-f973bb9110c0",
+                                                 "30fe3d3a-4bd0-4ae1-a5a7-e7b9fe0b5e2d",
+                                                 "b6dccbed-30f3-424b-a181-c4540cf38197")
+
+
+def _lsx_nodes(region, kind, rows):
+    out = ['<?xml version="1.0" encoding="utf-8"?>', '<save>', '<version major="4" minor="0" revision="9" build="330"/>',
+           '<region id="%s"><node id="root"><children>' % region]
+    for row in rows:
+        out.append('<node id="%s">' % kind + "".join(
+            '<attribute id="%s" type="%s" value="%s"/>' % (k, t, v) for k, t, v in row) + '</node>')
+    out.append('</children></node></region></save>')
+    return "\n".join(out).encode()
+
+
+def origins_lsx():
+    o = lambda name, uid, race, bt, bs: [("BodyShape", "uint8", bs), ("BodyType", "uint8", bt),
+                                         ("GlobalTemplate", "guid", uid), ("Name", "FixedString", name),
+                                         ("RaceUUID", "guid", race), ("UUID", "guid", lsx.new_uuid())]
+    return _lsx_nodes("Origins", "Origin", [
+        o("ShadowHeart", SHADOWHEART, RACE_HIGHHALFELF, "1", "0"),
+        o("Karlach", KARLACH, RACE_TIEFLING, "1", "1"),
+        o("Generic", "", RACE_HALFELF, "0", "0"),
+    ])
+
+
+def races_lsx():
+    r = lambda name, uid, parent="": [("Name", "FixedString", name), ("ParentGuid", "guid", parent),
+                                      ("UUID", "guid", uid)]
+    return _lsx_nodes("Races", "Race", [r("HalfElf", RACE_HALFELF), r("HighHalfElf", RACE_HIGHHALFELF, RACE_HALFELF),
+                                        r("Tiefling", RACE_TIEFLING)])
+
+
 def make_fake_game(root):
     game = os.path.join(root, "Baldurs Gate 3")
     data = os.path.join(game, "Data")
@@ -300,6 +335,8 @@ def make_fake_game(root):
         ("Public/Shared/Content/Assets/Characters/[PAK]_Humans/_merged.lsf", bank_bytes),
         ("Public/Shared/Content/Something/Else.lsf", b"<save/>"),
         ("Public/Shared/Stats/Generated/Data/Armor.txt", b"x"),
+        ("Public/Shared/Origins/Origins.lsx", origins_lsx()),
+        ("Public/Shared/Races/Races.lsx", races_lsx()),
     ])
     ext = ".gr2" if real else ".glb"
     with open(os.path.join(glbs, "body" + ext), "rb") as f:

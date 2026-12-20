@@ -35,10 +35,41 @@ BODY_TYPES = {
     "HRC_M": ("Half-Orc - Male", "0146aeba-f96d-9273-bb1c-0121453d9a8d"),
 }
 
+# Companions and other origin characters: (key, display name, character UUID, body type).
+# The real list is read from the game's Origins.lsx when the game data is available
+# (GameData.origins); this one is only used before that, e.g. when the program starts.
+FALLBACK_ORIGINS = [
+    ("Astarion", "Astarion", "c7c13742-bacd-460a-8f65-f864fe41f255", "HUM_M"),
+    ("Gale", "Gale", "ad9af97d-75da-406a-ae13-7071c563f604", "HUM_M"),
+    ("Karlach", "Karlach", "2c76687d-93a2-477b-8b18-8a14b549304c", "TIF_FS"),
+    ("Laezel", "Lae'zel", "58a69333-40bf-8358-1d17-fff240d7fb12", "GTY_F"),
+    ("ShadowHeart", "Shadowheart", "3ed74f06-3c60-42dc-83f6-f034cb47c679", "HUM_F"),
+    ("Wyll", "Wyll", "c774d764-4a17-48dc-b470-32ace9ce447d", "HUM_M"),
+]
+ORIGIN_DISPLAY = {"ShadowHeart": "Shadowheart", "Laezel": "Lae'zel"}
+NOT_A_CHARACTER = ("Generic", "DarkUrge", "Custom")   # these are the player's own character
+RACE_PREFIX = {"human": "HUM", "elf": "HUM", "halfelf": "HUM", "drow": "HUM", "tiefling": "TIF",
+               "githyanki": "GTY", "dwarf": "DWR", "halfling": "HFL", "gnome": "GNO", "dragonborn": "DGB",
+               "halforc": "HRC"}
+ORIGIN_PAKS = ("Shared.pak", "SharedDev.pak", "Gustav.pak", "GustavX.pak", "GustavDev.pak")
+
 BANK_PAKS = ("Shared.pak", "SharedDev.pak")
 MODEL_PAKS = ("Models.pak", "Shared.pak", "SharedDev.pak", "Gustav.pak", "GustavDev.pak")
 BANK_REGIONS = ("VisualBank", "MaterialBank", "TextureBank", "CharacterVisualBank", "SkeletonBank")
 CACHE_VERSION = 3
+
+
+def known_characters(cache_dir):
+    """Origin characters for the program's list: from the game (once read), else the built-in list."""
+    path = os.path.join(cache_dir, "origins.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            found = json.load(f)["Origins"]
+        if found:
+            return found
+    except (OSError, ValueError, KeyError):
+        pass
+    return [{"Key": k, "Name": n, "Uuid": u, "BodyType": b} for k, n, u, b in FALLBACK_ORIGINS]
 
 
 class GameDataError(Exception):
@@ -181,6 +212,89 @@ class GameData:
                         if os.path.isfile(cand):
                             return cand
         raise GameDataError("Could not find %s in the game packages" % packaged_path)
+
+    # ------------------------------------------------------------------ characters
+    def origins(self):
+        """Origin characters from the game's Origins.lsx files:
+        list of {"Key", "Name", "Uuid", "BodyType"}; empty if they could not be read."""
+        out_path = os.path.join(self.cache, "origins.json")
+        stamp = []
+        for name in ORIGIN_PAKS:
+            p = self._pak(name)
+            if p:
+                st = os.stat(p)
+                stamp.append([name, st.st_size, int(st.st_mtime)])
+        if os.path.isfile(out_path):
+            with open(out_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("Stamp") == stamp:
+                return data["Origins"]
+        work = os.path.join(self.cache, "origins")
+        races, origins = {}, []
+        for name in ORIGIN_PAKS:
+            pak = self._pak(name)
+            if not pak:
+                continue
+            dest = os.path.join(work, name)
+            for expr in ("*Origins/Origins.ls*", "*Races/Races.ls*"):
+                try:
+                    self.divine.extract(pak, dest, expr)
+                except Exception as e:  # a pack without these files is fine
+                    self.log("Note: %s: %s" % (name, str(e).splitlines()[0] if str(e) else e))
+        for base, _dirs, files in os.walk(work):
+            for fn in sorted(files):
+                path = os.path.join(base, fn)
+                if fn.lower().endswith(".lsf"):
+                    lsx_path = path[:-4] + ".lsx"
+                    try:
+                        self.divine.convert_resource(path, lsx_path)
+                    except Exception:
+                        continue
+                    path, fn = lsx_path, fn[:-4] + ".lsx"
+                elif not fn.lower().endswith(".lsx"):
+                    continue
+                try:
+                    root = lsx.parse(path)
+                except ET.ParseError:
+                    continue
+                for node in root.iter("node"):
+                    nid = node.get("id")
+                    if nid == "Race":
+                        races[lsx.attr(node, "UUID") or ""] = (lsx.attr(node, "Name") or "",
+                                                              lsx.attr(node, "ParentGuid") or "")
+                    elif nid == "Origin":
+                        origins.append({a.get("id"): a.get("value") for a in node.findall("attribute")})
+
+        def race_name(rid, depth=0):
+            name, parent = races.get(rid, ("", ""))
+            if parent and parent in races and depth < 4 and name.lower().replace("-", "").replace("_", "") \
+                    not in RACE_PREFIX:
+                return race_name(parent, depth + 1)
+            return name
+
+        result, seen = [], set()
+        for o in origins:
+            key, uid = o.get("Name") or "", (o.get("GlobalTemplate") or "").strip()
+            if not key or not uid or key in NOT_A_CHARACTER or uid in seen:
+                continue
+            race = race_name(o.get("RaceUUID") or "").lower().replace("-", "").replace("_", "").replace(" ", "")
+            prefix = RACE_PREFIX.get(race)
+            if prefix is None:
+                continue
+            female = str(o.get("BodyType", "0")) == "1"
+            strong = str(o.get("BodyShape", "0")) == "1"
+            body = "%s_%s%s" % (prefix, "F" if female else "M", "S" if strong else "")
+            if body not in BODY_TYPES:
+                body = "%s_%s" % (prefix, "F" if female else "M")
+            if body not in BODY_TYPES:
+                continue
+            seen.add(uid)
+            result.append({"Key": key, "Name": ORIGIN_DISPLAY.get(key, key), "Uuid": uid, "BodyType": body})
+        result.sort(key=lambda r: r["Name"].lower())
+        if result:
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump({"Stamp": stamp, "Origins": result}, f, indent=1)
+        return result
 
     # ------------------------------------------------------------------ body type
     def body_type(self, key):

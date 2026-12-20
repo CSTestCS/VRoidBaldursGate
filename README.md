@@ -1,6 +1,8 @@
 # VRoid Avatars for Baldur's Gate 3
 
-Replace any character in Baldur's Gate 3 (Steam) with your own VRoid Studio avatar.
+Replace a specific character in Baldur's Gate 3 (Steam) – Shadowheart, Astarion, your own Tav, … –
+with your own VRoid Studio avatar. Only that character changes; everyone else of the same race and
+body type keeps their normal look.
 
 * The avatar is driven by the character's own skeleton, so it plays all of the game's
   animations, while keeping **its own proportions** (or the game body's, if you prefer).
@@ -17,8 +19,9 @@ Replace any character in Baldur's Gate 3 (Steam) with your own VRoid Studio avat
    click *More info*, then *Run anyway*.)
 2. The program finds Baldur's Gate 3 by itself (or press *Change…* and pick the game folder).
 3. *Browse…* to your avatar exported from VRoid Studio (`.vrm`, VRM 0.x or 1.0).
-4. Pick the **body type** of the characters you want to replace (Shadowheart: HUM_F,
-   Lae'zel: GTY_F, Astarion/Gale/Wyll: HUM_M…).
+4. Pick the **character to replace**: a companion (its body type is filled in for you, read from
+   your game's own data), *My own character* (then pick the body type you gave them in character
+   creation), or *Decide later in game*.
 5. Check the outfit parts list: pieces like *Tops*, *Bottoms* and *Shoes* are already linked to
    body armour and boots. Select a part and choose its gear slot and whether it is shown while
    the slot is equipped or while it is empty (e.g. underwear). Up to 6 linked parts.
@@ -29,14 +32,16 @@ for BG3 files), a private copy of the .NET runtime LSLib runs on (only if .NET i
 installed; nothing is installed system-wide), and the BG3 Script Extender, which it puts into the
 game's `bin` folder. It then installs the *VRoid Avatars* mod and your avatar pack into the game
 and activates both. The first build reads the game's resource files and takes a few minutes; later
-builds take seconds. The *Installed avatars* list lets you remove an avatar again.
+builds take seconds. Start the game and load a save: the chosen character already looks like your avatar. The
+*Installed avatars* list shows who uses which avatar and lets you remove an avatar again.
 
 ## In the game
 
 Load a save and press **F10** to open the *VRoid Avatars* window:
 
-* **Characters**: choose an avatar for each party member or origin character. *Every save*
-  makes the choice global; otherwise it is stored in the current save.
+* **Characters**: see or change which character uses which avatar (an avatar can only be used by
+  characters with the body type it was built for). *Every save* makes the choice global;
+  otherwise it is stored in the current save.
 * **Outfit Parts**: change which gear slot each outfit part follows, live.
 * **Face**: lip sync on/off, speaking speed, mouth and expression strength, expressions from
   dialogue words and from combat/health/statuses, blinking, and which avatar moves its mouth
@@ -68,10 +73,14 @@ own, for BG3 Mod Manager (the program installs it automatically).
   models with the VRoid blend shapes. Visual, material, texture, skeleton and character-visual
   resources are cloned from the game's own templates, with one character visual per combination
   of linked outfit parts. No game files are shipped.
-* **The in-game mod** (Script Extender Lua) swaps a character's visual to the avatar's
-  character visual that matches the currently equipped gear, and re-applies it when equipment
-  changes. Two swap methods are tried, and the client checks that the avatar is really shown
-  before the method is kept. On the client, subtitles are turned into visemes (aa/ih/ou/ee/oh)
+* **The in-game mod** (Script Extender Lua) swaps the visual of each assigned character – and
+  only that character – to the avatar's character visual that matches the currently equipped gear,
+  and re-applies it when equipment changes. It first switches the character's own visual component;
+  if that doesn't show the avatar, it gives the character a private copy of its template. It never
+  edits a template that other characters also use (many characters of one race and body type share
+  one). The client checks that the avatar is really shown before a method is kept. When a save is
+  loaded, anyone showing an avatar they weren't given (e.g. from version 1.0.0, which could change
+  a shared template and so a whole race) gets their own look back. On the client, subtitles are turned into visemes (aa/ih/ou/ee/oh)
   and moods and written to the avatar's blend shapes each frame.
 
 ## Limitations and honesty

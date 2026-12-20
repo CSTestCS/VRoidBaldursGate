@@ -16,7 +16,7 @@ from . import dds, fitting, game, gamedata, lspk, lsx, tools
 from . import gltf as G
 from . import vrm as vrmlib
 
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str(1 << 55))
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (1 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
@@ -74,6 +74,10 @@ class Builder:
         o = self.o
         t0 = time.time()
         info = vrmlib.VrmInfo(o["vrm"])
+        self.divine = o["divine"] if isinstance(o["divine"], tools.Divine) else tools.Divine(o["divine"])
+        gd = gamedata.GameData(self.divine, o["game_dir"], os.path.join(tools.tools_dir(), "cache"), self.log)
+        self.gd = gd
+        self.character = self.resolve_character(gd)
         name = safe_name(o.get("name") or info.title)
         short = hashlib.sha1((name + o["body_type"] + os.path.abspath(o["vrm"])).encode()).hexdigest()[:6]
         self.id = "%s_%s" % (name, short)
@@ -85,9 +89,6 @@ class Builder:
         os.makedirs(stage)
         self.stage = stage
 
-        self.divine = o["divine"] if isinstance(o["divine"], tools.Divine) else tools.Divine(o["divine"])
-        gd = gamedata.GameData(self.divine, o["game_dir"], os.path.join(tools.tools_dir(), "cache"), self.log)
-        self.gd = gd
         self.log("Reading game data for " + o["body_type"])
         body_info = gd.body_type(o["body_type"])
 
@@ -105,6 +106,26 @@ class Builder:
         if not o.get("keep_stage"):
             shutil.rmtree(stage, ignore_errors=True)
         return {"pak": pak, "zip": zpath, "id": self.id, "message": msg, "descriptor": descriptor}
+
+    def resolve_character(self, gd):
+        """The character this avatar replaces: {"Key", "Name"} or None (choose in game).
+        For a companion, its real body type is taken from the game data."""
+        ch = self.o.get("character")
+        if not ch or not ch.get("Key"):
+            return None
+        ch = dict(ch)
+        if ch["Key"] != game.PLAYER_KEY:
+            try:
+                found = next((c for c in gd.origins() if c["Uuid"] == ch["Key"]), None)
+            except Exception as e:
+                found = None
+                self.log("Could not read the character list from the game data (%s); using the built-in one" % e)
+            if found:
+                ch["Name"] = found["Name"]
+                if found["BodyType"] != self.o["body_type"]:
+                    self.log("%s uses body type %s in your game; building for that" % (found["Name"], found["BodyType"]))
+                    self.o["body_type"] = found["BodyType"]
+        return ch
 
     def fit_avatar(self, info, body_info):
         o = self.o
@@ -447,6 +468,7 @@ class Builder:
         return {
             "Format": 1, "Id": self.id, "Name": self.o.get("name") or info.title,
             "BodyType": self.o["body_type"], "ModUUID": self.mod_uuid, "ModelPrefix": self.prefix,
+            "Character": (self.character or {}).get("Name", ""),
             "Scale": round(float(final_scale), 4),
             "KeepProportions": bool(self.o.get("keep_proportions", True)),
             "OptionalParts": [{"Id": gid, "Label": groups[gid].get("label", gid),
@@ -489,4 +511,7 @@ class Builder:
         game.install_pak(pak)
         msgs.append(game.register_mods([RUNTIME_MOD, (self.folder, "VRoid Avatar: " + self.display_name, self.mod_uuid,
                                                       str(1 << 55))]))
-        return " ".join(msgs)
+        if self.character:
+            game.assign_avatar(self.character["Key"], self.id)
+            msgs.append("It replaces %s only (in every save)." % self.character.get("Name", "the chosen character"))
+        return " ".join(m if m.endswith(".") else m + "." for m in msgs if m)

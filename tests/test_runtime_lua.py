@@ -5,6 +5,8 @@ a mocked `Ext`/`Osi` API and an in-memory network between them, then checks:
   * avatar discovery from a pack descriptor
   * assignment -> visual swap on the server, with client verification
   * fallback to the second swap method when the first one does not show meshes
+  * only the assigned character changes, even when characters share a template
+  * repair of characters that show an avatar they were not given
   * equipment changes switching outfit-part combinations
   * subtitle lines -> blend-shape weights on the avatar face
 Requires: pip install lupa
@@ -40,6 +42,7 @@ AVATAR = {
 
 CHAR = "S_Player_ShadowHeart_3ed74f06-3c60-42dc-83f6-f034cb47c679"
 CHAR_ID = "3ed74f06-3c60-42dc-83f6-f034cb47c679"
+OTHER_ID = "0b54d2d6-1a3e-4c2a-9f15-2d3a3f1c0a11"   # an NPC of the same race and body type
 
 MOCK = r"""
 local py = ...
@@ -60,12 +63,16 @@ Ext.RegisterConsoleCommand = function() end
 Ext.Timer = { WaitFor = function(ms, fn) py.timer(ms, fn) end }
 Ext.IsServer = function() return py.is_server end
 Ext.Net = { CreateChannel = function(mod, name) return py.channel(name) end }
-Ext.Entity = { Get = function(u) return py.entity(u) end }
+Ext.Entity = { Get = function(u) return py.entity(u) end,
+               GetAllEntitiesWithComponent = function(c) return py.all_entities(c) end }
+Ext.Template = { GetRootTemplate = function(id) return py.root_template(id) end,
+                 GetLocalTemplate = function(id) return nil end }
 Ext.UI = { GetRoot = function() return py.ui_root() end }
 Ext.IMGUI = nil
 Osi = setmetatable({}, { __index = function(t, k) return function(...) return py.osi(k, ...) end end })
 Osi.DB_Players = { Get = function() return py.db_players() end }
-Osi.DB_Origins = { Get = function() return {} end }
+Osi.DB_Origins = { Get = function() return py.db_origins() end }
+Osi.DB_Avatars = { Get = function() return py.db_avatars() end }
 Ext.Loca = { GetTranslatedString = function(h) return "Shadowheart" end }
 local base = py.root
 function Ext.Require(path)
@@ -91,6 +98,8 @@ class Env:
         self.ui_text = None
         self.server_entity = None
         self.method_works = {"CacheTemplate": True, "VisualTemplate": True}
+        self.cache_mode = "private"
+        self.entities = {}
 
     # ---- runtime setup
     def make_runtime(self, side):
@@ -138,6 +147,14 @@ class Env:
             def entity(_, u):
                 return env.server_entity_for(lua, u) if is_server else env.client_entity_for(lua, u)
 
+            def all_entities(_, c):
+                env.ensure_entities(lua)
+                return lua.table_from(list(env.entities.values()))
+
+            def root_template(_, id_):
+                env.ensure_entities(lua)
+                return env.root if id_ == env.root.Id else None
+
             def ui_root(_):
                 return env.ui_root(lua)
 
@@ -149,7 +166,13 @@ class Env:
                 return 0
 
             def db_players(_):
+                return lua.table_from([lua.table_from([CHAR]), lua.table_from([OTHER_ID])])
+
+            def db_origins(_):
                 return lua.table_from([lua.table_from([CHAR])])
+
+            def db_avatars(_):   # the player's own character (Tav) is the main character
+                return lua.table_from([lua.table_from([OTHER_ID])])
 
         Py.is_server = is_server
         lua.execute(MOCK, Py())
@@ -202,26 +225,64 @@ class Env:
             fn(self.to_lua(rt, json.loads(payload)), 1)
 
     # ---- entities
-    def server_entity_for(self, lua, uuid):
-        env = self
-        if self.server_entity is None:
-            tmpl = lua.table_from({"CharacterVisualResourceID": "orig-cv", "EquipmentRace": "orig-race"})
-            ent = lua.eval("{}")
-            ent.ServerCharacter = lua.table_from({"CreateCacheTemplate": lambda self_: tmpl})
-            ent.GameObjectVisual = lua.table_from({"RootTemplateId": "orig-template"})
-            ent.CreateComponent = lambda self_, name: setattr(ent, name, lua.eval(
-                "{ Visual = { Visuals = {'head','hair'}, Elements = {} } }"))
-            ent.RemoveComponent = lambda self_, name: setattr(ent, name, None)
-            ent.Replicate = lambda self_, name: env.logs.append("replicate " + name)
-            self.server_entity = ent
-            self.template = tmpl
-        return self.server_entity
+    # Two characters (Shadowheart and an NPC) that both use the same template, the
+    # way many characters of one race and body type share a root template in BG3.
+    def make_template(self, lua, id_, storage, cv="orig-cv", race="orig-race", name="root-hum-f"):
+        return lua.table_from({"Id": id_, "TemplateName": name, "TemplateStorageType": storage,
+                               "CharacterVisualResourceID": cv, "EquipmentRace": race})
 
-    def visible_prefix(self):
-        e = self.server_entity
-        if e is None:
+    def ensure_entities(self, lua):
+        if self.server_entity is not None:
+            return
+        env = self
+        self.root = self.make_template(lua, "root-hum-f", "RootTemplate", name="")
+        # cache_mode "private": CreateCacheTemplate makes a new copy (root templates)
+        # cache_mode "shared": it returns a cache template other characters also use
+        self.shared = self.make_template(lua, "shared-cache", "CacheTemplate")
+        start = self.shared if self.cache_mode == "shared" else self.root
+        self.entities = {}
+        for uid in (CHAR_ID, OTHER_ID):
+            ent = lua.eval("{}")
+            sc = lua.table_from({"Template": start})
+
+            def create_cache(sc_, sc=sc, uid=uid):
+                t = sc.Template
+                if env.cache_mode == "private" and t.TemplateStorageType == "RootTemplate":
+                    t = env.make_template(lua, "private-" + uid, "CacheTemplate",
+                                          t.CharacterVisualResourceID, t.EquipmentRace, t.Id)
+                    sc.Template = t
+                return t
+
+            sc.CreateCacheTemplate = create_cache
+            ent.ServerCharacter = sc
+            ent.Uuid = lua.table_from({"EntityUuid": uid})
+            ent.GameObjectVisual = lua.table_from({"RootTemplateId": "root-hum-f"})
+
+            def create_component(self_, name, ent=ent):
+                ent[name] = lua.eval("{ Visual = { Visuals = {'head','hair'}, Elements = {} } }")
+
+            def remove_component(self_, name, ent=ent):
+                ent[name] = None
+
+            ent.CreateComponent = create_component
+            ent.RemoveComponent = remove_component
+            ent.Replicate = lambda self_, name: env.logs.append("replicate " + name)
+            self.entities[uid] = ent
+        self.server_entity = self.entities[CHAR_ID]
+
+    def server_entity_for(self, lua, uuid):
+        self.ensure_entities(lua)
+        return self.entities.get(uuid[-36:])
+
+    @property
+    def template(self):
+        return self.server_entity.ServerCharacter.Template
+
+    def visible_prefix(self, uid=CHAR_ID):
+        if self.server_entity is None:
             return False
-        if self.template.CharacterVisualResourceID.startswith("cv-") and self.method_works["CacheTemplate"]:
+        e = self.entities[uid]
+        if e.ServerCharacter.Template.CharacterVisualResourceID.startswith("cv-") and self.method_works["CacheTemplate"]:
             return True
         if str(e.GameObjectVisual.RootTemplateId).startswith("tp-") and self.method_works["VisualTemplate"]:
             return True
@@ -229,7 +290,7 @@ class Env:
 
     def client_entity_for(self, lua, uuid):
         env = self
-        name = "VRoid_Test_1234_Face" if self.visible_prefix() else "HUM_F_Head"
+        name = "VRoid_Test_1234_Face" if self.visible_prefix(uuid[-36:]) else "HUM_F_Head"
 
         def set_weight(self_, shape, w):
             env.weights[shape] = w
@@ -303,41 +364,111 @@ class RuntimeTests(unittest.TestCase):
         avatars = self.env.from_lua(self.env.client.globals().VRA.AvatarOrder)
         self.assertEqual(avatars, ["Test_1234"])
 
+    def other(self):
+        return self.env.entities[OTHER_ID]
+
+    def assert_other_untouched(self):
+        o = self.other()
+        self.assertEqual(o.ServerCharacter.Template.CharacterVisualResourceID, "orig-cv")
+        self.assertEqual(o.ServerCharacter.Template.EquipmentRace, "orig-race")
+        self.assertEqual(o.GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assertIsNone(o.AppearanceOverride)
+        self.assertEqual(self.env.root.CharacterVisualResourceID, "orig-cv")
+        self.assertFalse(self.env.visible_prefix(OTHER_ID))
+
     def test_assign_and_verify(self):
         self.assign()
         st = self.state()[CHAR_ID]
-        self.assertEqual(st["Method"], "CacheTemplate")
-        self.assertTrue(st["Verified"])
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-0")
-        self.assertIn('"' + CHAR_ID + '": "Test_1234"', self.env.saved["VRoidAvatars/Settings.json"])
-
-    def test_fallback_method(self):
-        self.env.method_works["CacheTemplate"] = False
-        self.assign(wait=15)
-        st = self.state()[CHAR_ID]
         self.assertEqual(st["Method"], "VisualTemplate")
         self.assertTrue(st["Verified"])
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")  # reverted
         self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "tp-0")
+        self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")
+        self.assertIn('"' + CHAR_ID + '": "Test_1234"', self.env.saved["VRoidAvatars/Settings.json"])
+        self.assert_other_untouched()
+
+    def test_fallback_to_private_template(self):
+        self.env.method_works["VisualTemplate"] = False
+        self.assign(wait=15)
+        st = self.state()[CHAR_ID]
+        self.assertEqual(st["Method"], "CacheTemplate")
+        self.assertTrue(st["Verified"])
+        self.assertEqual(self.env.template.Id, "private-" + CHAR_ID)
+        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-0")
+        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")  # reverted
+        self.assert_other_untouched()
+
+    def test_shared_template_is_never_edited(self):
+        self.env.cache_mode = "shared"
+        self.env.method_works["VisualTemplate"] = False
+        self.assign(wait=15)
+        self.assertEqual(self.env.shared.CharacterVisualResourceID, "orig-cv")
+        self.assertEqual(self.env.shared.EquipmentRace, "orig-race")
+        self.assertTrue(any("shared with 2 characters" in l for l in self.env.logs))
+        self.assert_other_untouched()
+
+    def test_repair_after_shared_template_was_changed(self):
+        # what an older version did: the avatar ended up on a template both characters use
+        self.env.cache_mode = "shared"
+        self.env.ensure_entities(self.env.server)
+        self.env.shared.CharacterVisualResourceID = "cv-0"
+        self.env.shared.EquipmentRace = "00000000-0000-0000-0000-000000000000"
+        self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId = "tp-0"
+        for fn in self.env.osiris["server"]["LevelGameplayStarted"]:
+            fn("level", 0)
+        self.env.run(3)
+        self.assertEqual(self.env.shared.CharacterVisualResourceID, "orig-cv")
+        self.assertEqual(self.env.shared.EquipmentRace, "orig-race")
+        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assert_other_untouched()
+
+    def test_players_own_character_only(self):
+        # the program assigned the avatar to "@Tav" (the player's own character)
+        self.env.saved["VRoidAvatars/Settings.json"] = json.dumps({"GlobalAssignments": {"@Tav": "Test_1234"}})
+        self.env.server.globals().VRA.LoadSettings()
+        for fn in self.env.osiris["server"]["LevelGameplayStarted"]:
+            fn("level", 0)
+        self.env.run(6)
+        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "tp-0")
+        # Shadowheart (an origin) keeps her own look
+        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assertIsNone(self.env.server_entity.AppearanceOverride)
+        self.assertEqual(list(self.state().keys()), [OTHER_ID])
 
     def test_equipment_changes_parts(self):
         self.assign()
+        gov = self.env.server_entity.GameObjectVisual
         self.env.equipped["Breast"] = True
         self.env.fire_osiris("Equipped", "item", CHAR)
         self.env.run(4)
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-1")
+        self.assertEqual(gov.RootTemplateId, "tp-1")
         self.env.equipped["Boots"] = True
         self.env.fire_osiris("Equipped", "item", CHAR)
         self.env.run(4)
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-3")
+        self.assertEqual(gov.RootTemplateId, "tp-3")
+        self.assert_other_untouched()
 
     def test_revert(self):
         self.assign()
         req = {"Action": "Assign", "Uuid": CHAR, "AllSaves": False}
         self.env.channels["server"]["Request"](self.env.to_lua(self.env.server, req), 1)
         self.env.run(1)
+        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
         self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")
         self.assertIsNone(self.env.server_entity.AppearanceOverride)
+
+    def test_revert_after_reload(self):
+        # originals must survive a save/load, where in-memory state is lost
+        self.env.method_works["VisualTemplate"] = False
+        self.assign(wait=15)
+        for fn in self.env.osiris["server"]["LevelGameplayStarted"]:
+            fn("level", 0)
+        self.env.run(3)
+        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-0")
+        req = {"Action": "Assign", "Uuid": CHAR, "AllSaves": False}
+        self.env.channels["server"]["Request"](self.env.to_lua(self.env.server, req), 1)
+        self.env.run(1)
+        self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")
+        self.assertEqual(self.env.template.EquipmentRace, "orig-race")
 
     def test_lip_sync_from_subtitles(self):
         self.assign()

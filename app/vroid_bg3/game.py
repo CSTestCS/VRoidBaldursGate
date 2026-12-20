@@ -196,3 +196,64 @@ def remove_avatar(desc):
         os.remove(desc["Pak"])
     if desc.get("ModUUID"):
         unregister_mod(desc["ModUUID"])
+    if desc.get("Id"):
+        clear_assignments(desc["Id"])
+
+
+# -- which character uses which avatar ----------------------------------------
+# The in-game mod (Script Extender) keeps its settings in
+#   %LOCALAPPDATA%\Larian Studios\Baldur's Gate 3\Script Extender\VRoidAvatars\Settings.json
+# "GlobalAssignments" maps a character UUID (or "@Tav" for the player's own
+# character) to an avatar id and applies in every save.
+PLAYER_KEY = "@Tav"
+
+
+def mod_settings_path():
+    return os.path.join(user_dir(), "Script Extender", "VRoidAvatars", "Settings.json")
+
+
+def _load_mod_settings():
+    import json
+    try:
+        with open(mod_settings_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_mod_settings(data):
+    import json
+    path = mod_settings_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def assignments():
+    """{character key: avatar id} for every save."""
+    a = _load_mod_settings().get("GlobalAssignments")
+    return dict(a) if isinstance(a, dict) else {}
+
+
+def assign_avatar(character_key, avatar_id):
+    """Give ONE character (UUID or PLAYER_KEY) this avatar in every save; None removes it."""
+    data = _load_mod_settings()
+    a = data.get("GlobalAssignments")
+    a = a if isinstance(a, dict) else {}
+    if avatar_id:
+        a[character_key] = avatar_id
+    else:
+        a.pop(character_key, None)
+    data["GlobalAssignments"] = a
+    _save_mod_settings(data)
+
+
+def clear_assignments(avatar_id):
+    data = _load_mod_settings()
+    a = data.get("GlobalAssignments")
+    if isinstance(a, dict) and avatar_id in a.values():
+        data["GlobalAssignments"] = {k: v for k, v in a.items() if v != avatar_id}
+        _save_mod_settings(data)
