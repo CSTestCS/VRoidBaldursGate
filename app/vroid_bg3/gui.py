@@ -5,7 +5,10 @@ press "Build and install". Everything else (LSLib, the .NET runtime it needs, th
 Script Extender, the VRoid Avatars mod, activating the mods) is done automatically.
 """
 
+import base64
+import io
 import json
+import math
 import os
 import queue
 import sys
@@ -16,10 +19,10 @@ import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import builder, game, gamedata, lspk, tools
+from . import builder, game, gamedata, lspk, preview, tools
 
 APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
          ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
@@ -88,11 +91,15 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
-        self.minsize(760, 640)
+        self.minsize(1180, 700)
         self.settings = load_settings()
         self.queue = queue.Queue()
         self.parts = {}          # material -> {"slot", "show_when"}
         self.busy = False
+        self.preview = None      # preview.AvatarPreview of the loaded VRM
+        self.view = {"yaw": 0.0, "pitch": 0.0, "zoom": 1.0}
+        self._drag = None
+        self._render_pending = False
 
         style = ttk.Style(self)
         if "vista" in style.theme_names():
@@ -115,6 +122,12 @@ class App(tk.Tk):
         self.sel_when = tk.StringVar()
         self.status = tk.StringVar(value="Ready.")
 
+        # smaller screens (e.g. 1366x768 laptops): shrink the preview and the lists
+        short = max(0, 1000 - self.winfo_screenheight())
+        if short:
+            self.PREVIEW_H = max(420, self.PREVIEW_H - short)
+            self.PREVIEW_W = int(self.PREVIEW_H * 380 / 520)
+        self._compact = short > 0
         self._build_ui()
         self._fill_characters(self.settings.get("character_key", ""))
         self.refresh_game_status()
@@ -125,9 +138,31 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ layout
     def _build_ui(self):
-        outer = ttk.Frame(self, padding=10)
-        outer.pack(fill="both", expand=True)
+        if self._compact:  # short screen: the whole window scrolls
+            canvas = tk.Canvas(self, highlightthickness=0)
+            bar = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=bar.set)
+            bar.pack(side="right", fill="y")
+            canvas.pack(side="left", fill="both", expand=True)
+            top = ttk.Frame(canvas, padding=10)
+            win = canvas.create_window((0, 0), window=top, anchor="nw")
+            top.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=max(e.width, top.winfo_reqwidth())))
+            self.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+            self.bind_all("<Button-4>", lambda e: canvas.yview_scroll(-1, "units"))
+            self.bind_all("<Button-5>", lambda e: canvas.yview_scroll(1, "units"))
+            self.minsize(1000, 500)
+            self.geometry("%dx%d+0+0" % (min(self.winfo_screenwidth() - 20, 1220),
+                                         self.winfo_screenheight() - 90))
+        else:
+            top = ttk.Frame(self, padding=10)
+            top.pack(fill="both", expand=True)
+        top.columnconfigure(0, weight=1)
+        top.rowconfigure(0, weight=1)
+        outer = ttk.Frame(top)
+        outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
+        self._build_preview(top)
 
         # 1. game
         f = ttk.LabelFrame(outer, text=" 1. Baldur's Gate 3 ", padding=8)
@@ -177,7 +212,8 @@ class App(tk.Tk):
         outer.rowconfigure(2, weight=1)
         f.columnconfigure(0, weight=1)
         f.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(f, columns=("slot", "when"), height=7, selectmode="browse")
+        self.tree = ttk.Treeview(f, columns=("slot", "when"), height=5 if self._compact else 7,
+                                 selectmode="browse")
         self.tree.heading("#0", text="Part (material)")
         self.tree.heading("slot", text="Follows gear slot")
         self.tree.heading("when", text="Shown")
@@ -216,7 +252,7 @@ class App(tk.Tk):
         self.progress.grid_remove()
         ttk.Button(f, text="Open output folder", command=self.open_output).grid(row=0, column=2)
         ttk.Label(outer, textvariable=self.status, wraplength=720).grid(row=4, column=0, sticky="w", pady=(6, 0))
-        self.log_text = tk.Text(outer, height=7, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log_text = tk.Text(outer, height=3 if self._compact else 7, wrap="word", state="disabled", font=("Consolas", 9))
         self.log_text.grid(row=5, column=0, sticky="nsew", pady=(4, 0))
 
         # installed avatars
@@ -233,6 +269,135 @@ class App(tk.Tk):
                               "characters. Turn on subtitles and speaker names in the game options for lip sync.",
                   foreground="#555", wraplength=720).grid(
             row=7, column=0, sticky="w", pady=(6, 0))
+
+    # ------------------------------------------------------------------ 3D preview
+    PREVIEW_W, PREVIEW_H = 380, 520
+    DEFAULT_EQUIPPED = ("Breast", "Gloves", "Boots")
+
+    def _build_preview(self, parent):
+        f = ttk.LabelFrame(parent, text=" Preview – what the character shows in game ", padding=8)
+        f.grid(row=0, column=1, sticky="ns", padx=(10, 0))
+        self._blank = tk.PhotoImage(width=self.PREVIEW_W, height=self.PREVIEW_H)
+        self.preview_label = tk.Label(f, image=self._blank, compound="center", bg="#3a3e46", bd=0,
+                                      text="Choose a .vrm file to see your avatar here", fg="#ddd",
+                                      cursor="fleur")
+        self.preview_label.grid(row=0, column=0, columnspan=4)
+        self.preview_label.bind("<ButtonPress-1>", self._drag_start)
+        self.preview_label.bind("<B1-Motion>", self._drag_move)
+        self.preview_label.bind("<ButtonRelease-1>", self._drag_end)
+        self.preview_label.bind("<MouseWheel>", lambda e: self._zoom(1.1 if e.delta > 0 else 1 / 1.1) or "break")
+        self.preview_label.bind("<Button-4>", lambda e: self._zoom(1.1) or "break")
+        self.preview_label.bind("<Button-5>", lambda e: self._zoom(1 / 1.1) or "break")
+        for i, (label, yaw) in enumerate((("Front", 0.0), ("Back", math.pi), ("Left", -math.pi / 2),
+                                          ("Right", math.pi / 2))):
+            ttk.Button(f, text=label, width=7, command=lambda y=yaw: self._set_view(y)).grid(
+                row=1, column=i, pady=(4, 0))
+        ttk.Label(f, text="Drag to turn · scroll to zoom · click a part to select it", foreground="#555").grid(
+            row=2, column=0, columnspan=4, sticky="w")
+
+        g = ttk.LabelFrame(f, text=" Gear the character is wearing (tick = equipped) ", padding=6)
+        g.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        self.equipped = {}
+        for i, (slot, label) in enumerate(SLOTS[1:]):
+            v = tk.BooleanVar(value=slot in self.DEFAULT_EQUIPPED)
+            self.equipped[slot] = v
+            ttk.Checkbutton(g, text=label, variable=v, command=self.render_preview).grid(
+                row=i // 2, column=i % 2, sticky="w", padx=(0, 10))
+        b = ttk.Frame(g)
+        b.grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Button(b, text="Everything", command=lambda: self._set_gear(True)).pack(side="left")
+        ttk.Button(b, text="Nothing", command=lambda: self._set_gear(False)).pack(side="left", padx=4)
+        ttk.Button(b, text="Typical armour", command=lambda: self._set_gear(None)).pack(side="left")
+        self.preview_info = ttk.Label(f, text="", wraplength=self.PREVIEW_W, foreground="#333")
+        self.preview_info.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
+    def equipped_state(self):
+        return {k: bool(v.get()) for k, v in self.equipped.items()}
+
+    def visible_parts(self):
+        eq = self.equipped_state()
+        return {name for name in (self.preview.names if self.preview else [])
+                if preview.part_visible(self.parts.get(name), eq)}
+
+    def _set_gear(self, value):
+        for k, v in self.equipped.items():
+            v.set(k in self.DEFAULT_EQUIPPED if value is None else value)
+        self.render_preview()
+
+    def _set_view(self, yaw):
+        self.view.update(yaw=yaw, pitch=0.0)
+        self.render_preview()
+
+    def _zoom(self, factor):
+        self.view["zoom"] = min(4.0, max(0.5, self.view["zoom"] * factor))
+        self.render_preview()
+
+    def _drag_start(self, e):
+        self._drag = (e.x, e.y, self.view["yaw"], self.view["pitch"], False)
+
+    def _drag_move(self, e):
+        if not self._drag:
+            return
+        x0, y0, yaw, pitch, _moved = self._drag
+        if abs(e.x - x0) + abs(e.y - y0) > 3:
+            self._drag = (x0, y0, yaw, pitch, True)
+        self.view["yaw"] = yaw + (e.x - x0) * 0.012
+        self.view["pitch"] = max(-1.2, min(1.2, pitch + (e.y - y0) * 0.008))
+        self.render_preview(later=True)
+
+    def _drag_end(self, e):
+        if self._drag and not self._drag[4]:  # a click, not a drag: select the part under the mouse
+            self.select_part_at(e.x, e.y)
+        self._drag = None
+
+    def select_part_at(self, x, y):
+        if not self.preview:
+            return None
+        name = self.preview.pick(self.PREVIEW_W, self.PREVIEW_H, x, y, visible=self.visible_parts(),
+                                 **self.view)
+        if name and self.tree.exists(name):
+            self.tree.selection_set(name)
+            self.tree.see(name)
+            self._on_select()
+        return name
+
+    def load_preview(self, path):
+        try:
+            self.preview = preview.AvatarPreview(path)
+        except Exception as e:
+            self.preview = None
+            self.preview_label.configure(image=self._blank, text="No preview: %s" % e)
+            return
+        self.view = {"yaw": 0.0, "pitch": 0.0, "zoom": 1.0}
+        self.render_preview()
+
+    def render_preview(self, later=False):
+        if later:  # coalesce mouse-move events
+            if not self._render_pending:
+                self._render_pending = True
+                self.after(15, self.render_preview)
+            return
+        self._render_pending = False
+        if not self.preview:
+            return
+        sel = self.tree.selection()
+        img = self.preview.render(self.PREVIEW_W, self.PREVIEW_H, visible=self.visible_parts(),
+                                  highlight=sel[0] if sel else None, **self.view)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        self._photo = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
+        self.preview_label.configure(image=self._photo, text="")
+        visible = self.visible_parts()
+        hidden = [n for n in self.preview.names if n not in visible]
+        linked = [n for n in self.preview.names if (self.parts.get(n) or {}).get("slot")]
+        text = "Showing %d of %d parts." % (len(visible), len(self.preview.names))
+        if hidden:
+            text += " Hidden with this gear: " + ", ".join(hidden) + "."
+        if not linked:
+            text += " No part follows a gear slot yet."
+        if sel and sel[0] not in visible:
+            text += " The selected part (%s) is hidden with this gear." % sel[0]
+        self.preview_info.configure(text=text)
 
     # ------------------------------------------------------------------ characters
     def _fill_characters(self, key=None):
@@ -350,6 +515,7 @@ class App(tk.Tk):
         for m, v in sorted(parts.items(), key=lambda kv: kv[1].get("slot", "") == ""):  # gear-linked first
             self.tree.insert("", "end", iid=m, text=m, values=self._row(v))
         self.status.set("%s: %d parts, %d expressions found." % (info.title, len(parts), len(info.expressions)))
+        self.load_preview(path)
 
     @staticmethod
     def _row(v):
@@ -362,6 +528,7 @@ class App(tk.Tk):
         if not sel:
             return
         v = self.parts[sel[0]]
+        self.render_preview()
         self.slot_combo.configure(state="readonly")
         self.sel_slot.set(SLOT_LABEL.get(v.get("slot", ""), ""))
         self.when_combo.configure(state="readonly" if v.get("slot") else "disabled")
@@ -376,6 +543,7 @@ class App(tk.Tk):
         self.parts[sel[0]] = {"slot": slot, "show_when": when if slot else "Always"}
         self.tree.item(sel[0], values=self._row(self.parts[sel[0]]))
         self.when_combo.configure(state="readonly" if slot else "disabled")
+        self.render_preview()
 
     def open_output(self):
         d = self.settings.get("out_dir") or default_out_dir()
@@ -502,6 +670,12 @@ def selftest(args):
         if args and args[0].lower().endswith(".vrm"):
             app.load_vrm(args[0])
             report["parts"] = app.parts
+            app.update()
+            report["preview"] = {"triangles": app.preview.triangles if app.preview else 0,
+                                 "shown": sorted(app.visible_parts()),
+                                 "image": bool(getattr(app, "_photo", None))}
+            if not app.preview:
+                raise RuntimeError("3D preview failed")
             from . import dds, gltf
             g = gltf.Gltf(args[0])
             if g.json.get("images"):

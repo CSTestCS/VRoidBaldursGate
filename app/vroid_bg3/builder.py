@@ -48,6 +48,26 @@ def decode_image(data):
     return np.asarray(img, dtype=np.uint8)
 
 
+def base_color_source(js, material_index):
+    """Image index of a material's base colour texture (glTF PBR or VRM 0.x MToon), or None."""
+    mats = js.get("materials", [])
+    if not (0 <= material_index < len(mats)):
+        return None
+    mat = mats[material_index]
+    tex = ((mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture") or {}).get("index")
+    if tex is None:  # VRM 0.x MToon properties
+        props = (js.get("extensions", {}).get("VRM", {}).get("materialProperties") or [])
+        for pr in props:
+            if pr.get("name") == mat.get("name"):
+                tex = (pr.get("textureProperties") or {}).get("_MainTex")
+    if tex is None:
+        return None
+    textures = js.get("textures", [])
+    if not (0 <= tex < len(textures)):
+        return None
+    return textures[tex].get("source")
+
+
 def part_options(vrm_path):
     """Default gear-slot settings for each material of a VRM: {material: {slot, show_when}}."""
     info = vrmlib.VrmInfo(vrm_path)
@@ -259,23 +279,7 @@ class Builder:
         return out
 
     def _base_color_image(self, material_index):
-        js = self.vrm.json
-        mats = js.get("materials", [])
-        if not (0 <= material_index < len(mats)):
-            return None
-        mat = mats[material_index]
-        tex = ((mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture") or {}).get("index")
-        if tex is None:  # VRM 0.x MToon properties
-            props = (js.get("extensions", {}).get("VRM", {}).get("materialProperties") or [])
-            for pr in props:
-                if pr.get("name") == mat.get("name"):
-                    tex = (pr.get("textureProperties") or {}).get("_MainTex")
-        if tex is None:
-            return None
-        textures = js.get("textures", [])
-        if not (0 <= tex < len(textures)):
-            return None
-        return textures[tex].get("source")
+        return base_color_source(self.vrm.json, material_index)
 
     def export_textures(self, parts):
         tex = {}

@@ -36,7 +36,7 @@ def main(vrm, shots=None):
     gui.save_settings({"game_dir": game_dir, "out_dir": os.path.join(root, "out")})
 
     app = gui.App()
-    app.geometry("900x900+0+0")
+    app.geometry("1330x960+0+0")
     app.update()
     assert "Found" in app.game_status.cget("text"), app.game_status.cget("text")
     # the user replaces Shadowheart only; her body type is filled in and locked
@@ -64,6 +64,57 @@ def main(vrm, shots=None):
     assert app.parts[target] == {"slot": "Helmet", "show_when": "Empty"}, app.parts[target]
     if shots:
         shot(os.path.join(shots, "1_ready.png"))
+
+    # ---- 3D preview: gear toggles show exactly what the game will show
+    assert app.preview is not None and app.preview.triangles > 1000, "no preview"
+    tops = next(r for r in rows if r.startswith("Tops"))
+    assert app.parts[tops]["slot"] == "Breast" and app.parts[tops]["show_when"] == "Equipped", app.parts[tops]
+
+    def snapshot():
+        app.render_preview()
+        app.update()
+        return app.preview.render(app.PREVIEW_W, app.PREVIEW_H, visible=app.visible_parts(), **app.view)
+
+    app._set_gear(False)                       # nothing equipped
+    vis = app.visible_parts()
+    assert tops not in vis and target in vis, vis          # no armour: no top; no helmet: hair shown
+    naked = snapshot()
+    app.equipped["Breast"].set(True)
+    app.equipped["Helmet"].set(True)
+    vis = app.visible_parts()
+    assert tops in vis and target not in vis, vis          # armour on: top; helmet on: hair hidden
+    dressed = snapshot()
+    assert target in app.preview_info.cget("text"), app.preview_info.cget("text")
+    diff = sum(a != b for a, b in zip(naked.getdata(), dressed.getdata()))
+    assert diff > 500, diff                                # the picture really changed
+    if shots:
+        shot(os.path.join(shots, "1b_helmet_and_armour.png"))
+    app._set_gear(None)
+
+    # clicking the shirt in the preview selects that part in the list
+    ids = app.preview.render(app.PREVIEW_W, app.PREVIEW_H, visible=app.visible_parts(), pick=True, **app.view)
+    k = 1 + [n for n, *_ in app.preview.parts].index(tops)
+    xy = next((x, y) for y in range(0, app.PREVIEW_H, 4) for x in range(0, app.PREVIEW_W, 4)
+              if ids.getpixel((x, y)) == k)
+    app._drag_start(type("E", (), {"x": xy[0], "y": xy[1]})())
+    app._drag_end(type("E", (), {"x": xy[0], "y": xy[1]})())
+    app.update()
+    assert app.tree.selection() == (tops,), app.tree.selection()
+    assert app.sel_slot.get() == gui.SLOT_LABEL["Breast"], app.sel_slot.get()
+    # dragging turns the model, buttons reset the view
+    app._drag_start(type("E", (), {"x": 100, "y": 200})())
+    app._drag_move(type("E", (), {"x": 260, "y": 200})())
+    app._drag_end(type("E", (), {"x": 260, "y": 200})())
+    app.update()
+    assert abs(app.view["yaw"]) > 1.0, app.view
+    if shots:
+        app.render_preview()
+        app.update()
+        shot(os.path.join(shots, "1c_turned_selected.png"))
+    app._set_view(0.0)
+    assert gui.preview.part_visible({"slot": "Boots", "show_when": "Empty"}, {"Boots": False})
+    assert not gui.preview.part_visible({"slot": "Boots", "show_when": "Empty"}, {"Boots": True})
+    assert gui.preview.part_visible({"slot": "", "show_when": "Always"}, {})
 
     app.build()
     t0 = time.time()

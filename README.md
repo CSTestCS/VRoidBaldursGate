@@ -25,7 +25,12 @@ body type keeps their normal look.
 5. Check the outfit parts list: pieces like *Tops*, *Bottoms* and *Shoes* are already linked to
    body armour and boots. Select a part and choose its gear slot and whether it is shown while
    the slot is equipped or while it is empty (e.g. underwear). Up to 6 linked parts.
-6. Press **Build and install avatar**.
+6. Check the **3D preview** on the right. Tick and untick the gear slots under it (helmet, body
+   armour, gloves, boots, cloak, camp clothes, …) to see exactly which parts of the outfit the
+   character will show in game with that gear, using the same rule as the in-game mod. Drag to turn
+   the model, scroll to zoom; clicking a part on the model selects it in the list (and the selected
+   part is highlighted on the model), so you can see what each entry is.
+7. Press **Build and install avatar**.
 
 That's all. The first time, the program also downloads what it needs: LSLib (Norbyte's converter
 for BG3 files), a private copy of the .NET runtime LSLib runs on (only if .NET isn't already
@@ -101,6 +106,9 @@ own, for BG3 Mod Manager (the program installs it automatically).
   What could not be tested is the game itself: whether the engine accepts the generated
   resources, how the swap behaves in every situation, and BG3's real bone names (they are read
   from your game files at build time; the mapping has name and position fallbacks).
+* The 3D preview shows your VRM as it is (its own pose and proportions, simple flat shading), with
+  the outfit parts the chosen gear would show. It doesn't show the game's armour or the
+  height/limb adjustments made when building.
 * Lip sync is an approximation from subtitle text and timing, not from the audio.
 * Gear on the avatar: by default the game's own armour meshes are hidden so the avatar's outfit
   parts can be used instead (*Hide BG3 armour meshes on avatars* in the Characters tab).
