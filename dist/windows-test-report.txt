@@ -1,20 +1,23 @@
-Windows build 2026-12-20T20:51:10.6764493+00:00 commit c1a0c6a388bf5e0e1fc5806e46b160dcc8f24fba
+Windows build 2026-12-20T21:26:13.9503376+00:00 commit e9511120ee05cb25d28293141488ae42a2ff8b05
 
 === Lua runtime simulation
 test_assign_and_verify (__main__.RuntimeTests.test_assign_and_verify) ... ok
 test_discovery (__main__.RuntimeTests.test_discovery) ... ok
 test_equipment_changes_parts (__main__.RuntimeTests.test_equipment_changes_parts) ... ok
 test_fallback_to_private_template (__main__.RuntimeTests.test_fallback_to_private_template) ... ok
+test_hireling_is_not_tav (__main__.RuntimeTests.test_hireling_is_not_tav) ... ok
 test_lip_sync_from_subtitles (__main__.RuntimeTests.test_lip_sync_from_subtitles) ... ok
+test_log_file_written (__main__.RuntimeTests.test_log_file_written) ... ok
 test_no_lip_sync_for_other_speaker (__main__.RuntimeTests.test_no_lip_sync_for_other_speaker) ... ok
 test_players_own_character_only (__main__.RuntimeTests.test_players_own_character_only) ... ok
 test_repair_after_shared_template_was_changed (__main__.RuntimeTests.test_repair_after_shared_template_was_changed) ... ok
 test_revert (__main__.RuntimeTests.test_revert) ... ok
 test_revert_after_reload (__main__.RuntimeTests.test_revert_after_reload) ... ok
 test_shared_template_is_never_edited (__main__.RuntimeTests.test_shared_template_is_never_edited) ... ok
+test_tav_found_by_origin_component (__main__.RuntimeTests.test_tav_found_by_origin_component) ... ok
 
 ----------------------------------------------------------------------
-Ran 11 tests in 0.145s
+Ran 14 tests in 0.208s
 
 OK
 
@@ -30,7 +33,7 @@ OK
    }
   ]
  },
- "Built": "2026-12-20 20:51"
+ "Built": "2026-12-20 21:26"
 }
   VRoid_Test_Girl_3a11d8_FaceMouth_00_FACE morphs: 11 (Fcl_ALL_Neutral, Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy...)
   VRoid_Test_Girl_3a11d8_EyeIris_00_EYE morphs: 4 (Fcl_ALL_Surprised, Fcl_EYE_Close, Fcl_EYE_Close_L, Fcl_EYE_Close_R...)
@@ -44,7 +47,7 @@ arm_L direction vs game: cos=1.0000  length 0.482 (game 0.520)
 arm_R direction vs game: cos=1.0000  length 0.482 (game 0.520)
 Wrist_L vertices: 245, median distance to joint 0.088 m, max 0.112
 avatar height in game space: -0.017 .. 1.800
-OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_22q67e4_
+OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_9w9rtw3f
 
 === exit 0
 
@@ -56,7 +59,7 @@ OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_22q67e4_
    }
   ]
  },
- "Built": "2026-12-20 20:51"
+ "Built": "2026-12-20 21:26"
 }
   VRoid_Test_Girl_f8663b_FaceMouth morphs: 10 (Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow...)
   VRoid_Test_Girl_f8663b_EyeWhite morphs: 9 (Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow...)
@@ -72,7 +75,7 @@ arm_L direction vs game: cos=1.0000  length 0.485 (game 0.520)
 arm_R direction vs game: cos=1.0000  length 0.485 (game 0.520)
 Wrist_L vertices: 69, median distance to joint 0.064 m, max 0.079
 avatar height in game space: -0.035 .. 1.800
-OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_fc7xu9bg
+OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_dv7bmurp
 
 === exit 0
 
@@ -84,7 +87,7 @@ OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_fc7xu9bg
    }
   ]
  },
- "Built": "2026-12-20 20:51"
+ "Built": "2026-12-20 21:26"
 }
   VRoid_Test_Girl_f8663b_FaceMouth morphs: 10 (Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow...)
   VRoid_Test_Girl_f8663b_EyeWhite morphs: 9 (Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow...)
@@ -100,7 +103,7 @@ arm_L direction vs game: cos=1.0000  length 0.520 (game 0.520)
 arm_R direction vs game: cos=1.0000  length 0.520 (game 0.520)
 Wrist_L vertices: 69, median distance to joint 0.067 m, max 0.088
 avatar height in game space: -0.026 .. 1.784
-OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_1z7n0j98
+OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_haap0tu2
 
 === exit 0
 
@@ -132,7 +135,7 @@ v33
    }
   ]
  },
- "Built": "2026-12-20 20:51"
+ "Built": "2026-12-20 21:26"
 }
   VRoid_Test_Girl_3a11d8_FaceMouth_00_FACE morphs: 11 (Fcl_ALL_Neutral, Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy...)
   VRoid_Test_Girl_3a11d8_EyeIris_00_EYE morphs: 4 (Fcl_ALL_Surprised, Fcl_EYE_Close, Fcl_EYE_Close_L, Fcl_EYE_Close_R...)
@@ -146,7 +149,7 @@ arm_L direction vs game: cos=1.0000  length 0.482 (game 0.520)
 arm_R direction vs game: cos=1.0000  length 0.482 (game 0.520)
 Wrist_L vertices: 245, median distance to joint 0.088 m, max 0.112
 avatar height in game space: -0.017 .. 1.800
-OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_0_g97xbh
+OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_afgij_x8
 
 === exit 0
 
@@ -158,7 +161,7 @@ OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_0_g97xbh
    }
   ]
  },
- "Built": "2026-12-20 20:52"
+ "Built": "2026-12-20 21:27"
 }
   VRoid_Test_Girl_f8663b_FaceMouth morphs: 10 (Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow...)
   VRoid_Test_Girl_f8663b_EyeWhite morphs: 9 (Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow...)
@@ -174,7 +177,7 @@ arm_L direction vs game: cos=1.0000  length 0.485 (game 0.520)
 arm_R direction vs game: cos=1.0000  length 0.485 (game 0.520)
 Wrist_L vertices: 55, median distance to joint 0.112 m, max 0.138
 avatar height in game space: -0.035 .. 1.800
-OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_e0_yj6bb
+OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_pmgy4065
 
 === exit 0
 
@@ -202,7 +205,7 @@ OK - C:\Users\RUNNER~1\AppData\Local\Temp\vroidtest_e0_yj6bb
  ],
  "ok": true
 }
-GUI OK C:\Users\RUNNER~1\AppData\Local\Temp\vroidgui_42kdt34t
+GUI OK C:\Users\RUNNER~1\AppData\Local\Temp\vroidgui_brgje4a0
 
 === exit 0
 
@@ -210,7 +213,7 @@ FAILED: 0
 
 === .exe self-test (exit 0)
 {
- "version": "1.2.1",
+ "version": "1.2.2",
  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
  "frozen": true,
  "numpy": "2.5.5",
