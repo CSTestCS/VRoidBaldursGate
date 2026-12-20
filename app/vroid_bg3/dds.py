@@ -8,7 +8,7 @@ import struct
 
 try:
     import numpy as np
-except ImportError:  # Blender always ships numpy
+except ImportError:
     np = None
 
 DDSD_CAPS, DDSD_HEIGHT, DDSD_WIDTH, DDSD_PITCH = 0x1, 0x2, 0x4, 0x8

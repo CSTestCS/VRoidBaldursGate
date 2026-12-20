@@ -1,11 +1,10 @@
-"""End-to-end test of the Blender add-on's build pipeline (runs with the `bpy` module).
+"""End-to-end test of the avatar builder (numpy pipeline, no Blender).
 
 A fake game install is generated: an A-posed skeleton with BG3 bone names, LSX
 resource banks with BG3's layout and LSPK packages; LSLib is replaced by
-tests/fake_divine.py. The sample VRM from three-vrm is converted, and the
-resulting package is checked.
+tests/fake_divine.py unless REAL_DIVINE points to a real Divine executable.
 
-Usage: python tests/test_builder_bpy.py path/to/avatar.vrm
+Usage: python tests/test_builder.py path/to/avatar.vrm [--shared-skeleton]
 """
 import json
 import math
@@ -17,14 +16,13 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-import bpy
-from mathutils import Vector
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "blender_addon"))
+sys.path.insert(0, os.path.join(HERE, "..", "app"))
 
-import vroid_bg3_builder as addon  # noqa: E402
-from vroid_bg3_builder import build, gamedata, lspk, lsx  # noqa: E402
+from vroid_bg3 import builder as build, fitting, gamedata, lspk, lsx, tools  # noqa: E402
+from vroid_bg3 import gltf as G  # noqa: E402
 
 BODY_ID = gamedata.BODY_TYPES["HUM_F"][1]
 SKEL_ID = "11111111-0000-0000-0000-000000000001"
@@ -36,6 +34,22 @@ HAIR_ID = "11111111-0000-0000-0000-000000000006"
 CV1 = "11111111-0000-0000-0000-000000000007"
 CV2 = "11111111-0000-0000-0000-000000000008"
 MODEL_DIR = "Generated/Public/Shared/Assets/Characters/_Models/_Creatures/HUM_F/Resources"
+
+
+RUNTIME_PAK = os.path.join(HERE, "..", "dist", "VRoidAvatars.pak")
+
+
+class Vector(np.ndarray):
+    def __new__(cls, v):
+        return np.asarray(v, float).view(cls)
+
+    def lerp(self, other, t):
+        return Vector(self + (np.asarray(other) - self) * t)
+
+
+def to_gltf(p):
+    """Blender (Z up, facing -Y) -> glTF (Y up, facing +Z)."""
+    return np.array([p[0], p[2], -p[1]], float)
 
 
 # ------------------------------------------------------------------ fake skeleton
@@ -88,79 +102,103 @@ def bg3_joints():
             parents[f + "1" + s] = "Wrist" + s
             parents[f + "2" + s] = f + "1" + s
             parents[f + "3" + s] = f + "2" + s
+    j = {k: (to_gltf(h), to_gltf(t)) for k, (h, t) in j.items()}
     return j, parents
 
 
-def reset_scene():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def _aim(direction):
+    """Rotation matrix turning +Y onto the bone direction (BG3-like non-trivial joint frames)."""
+    return fitting.rotation_between(np.array([0, 1.0, 0]), direction)
+
+
+def _cube(centre, size):
+    c = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float) * size / 2 + centre
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    tris = [(a, b, c_) for a, b, c_, d in faces] + [(a, c_, d) for a, b, c_, d in faces]
+    return c, np.array(tris)
+
+
+def _sphere(centre, r, nu=8, nv=6):
+    pts = [centre + [0, r, 0]]
+    for i in range(1, nv):
+        th = math.pi * i / nv
+        for k in range(nu):
+            ph = 2 * math.pi * k / nu
+            pts.append(centre + r * np.array([math.sin(th) * math.cos(ph), math.cos(th), math.sin(th) * math.sin(ph)]))
+    pts.append(centre - [0, r, 0])
+    tris = []
+    for k in range(nu):
+        tris.append((0, 1 + (k + 1) % nu, 1 + k))
+    for i in range(nv - 2):
+        for k in range(nu):
+            a, b = 1 + i * nu + k, 1 + i * nu + (k + 1) % nu
+            tris += [(a, b, b + nu), (a, b + nu, a + nu)]
+    last = len(pts) - 1
+    base = 1 + (nv - 2) * nu
+    for k in range(nu):
+        tris.append((last, base + k, base + (k + 1) % nu))
+    return np.array(pts), np.array(tris)
 
 
 def make_body_glb(path, head_only=False):
-    reset_scene()
     joints, parents = bg3_joints()
-    arm_data = bpy.data.armatures.new("Skel")
-    arm = bpy.data.objects.new("Dummy_Root", arm_data)
-    bpy.context.scene.collection.objects.link(arm)
-    bpy.context.view_layer.objects.active = arm
-    bpy.ops.object.mode_set(mode="EDIT")
-    for name, (h, t) in joints.items():
-        b = arm_data.edit_bones.new(name)
-        b.head, b.tail = h, t
-    for name, p in parents.items():
-        arm_data.edit_bones[name].parent = arm_data.edit_bones[p]
-    bpy.ops.object.mode_set(mode="OBJECT")
-
-    import bmesh
-    me = bpy.data.meshes.new("HUM_F_NKD_Head_A_Mesh" if head_only else "HUM_F_NKD_Body_A_Mesh")
-    bm = bmesh.new()
-    groups = []
-    for name, (h, t) in joints.items():
-        if head_only and name not in ("Head_M", "Neck_M"):
+    names = list(joints)
+    world = {}
+    for n in names:
+        h, t = joints[n]
+        world[n] = fitting.mat4(_aim(t - h), h)
+    w = G.GlbWriter()
+    root = w.add_node({"name": "Dummy_Root", "children": []}, root=True)
+    idx = {}
+    for n in names:
+        idx[n] = len(w.json["nodes"])
+        w.json["nodes"].append({})
+    for n in names:
+        p = parents.get(n)
+        pw = world[p] if p else np.eye(4)
+        local = np.linalg.inv(pw) @ world[n]
+        node = {"name": n, "translation": [float(x) for x in local[:3, 3]],
+                "rotation": [float(x) for x in G.mat3_to_quat(local[:3, :3])]}
+        kids = [idx[c] for c, pp in parents.items() if pp == n]
+        if kids:
+            node["children"] = kids
+        w.json["nodes"][idx[n]] = node
+        if not p:
+            w.json["nodes"][root]["children"].append(idx[n])
+    ibm = np.array([np.linalg.inv(world[n]).T.ravel() for n in names], np.float32)
+    w.json["skins"].append({"joints": [idx[n] for n in names], "inverseBindMatrices": w.accessor(ibm, "MAT4")})
+    pos, tris, jnt = [], [], []
+    for k, n in enumerate(names):
+        if head_only and n not in ("Head_M", "Neck_M"):
             continue
-        if not head_only and name in ("Head_M",):
+        if not head_only and n == "Head_M":
             continue
-        h, t = Vector(h), Vector(t)
-        size = 0.03 if "Finger" in name else 0.07
-        if name == "Head_M":
-            res = bmesh.ops.create_uvsphere(bm, u_segments=8, v_segments=6, radius=0.1)
-            centre = Vector((0, -0.01, 1.66))
+        h, t = joints[n]
+        if n == "Head_M":
+            v, f = _sphere(to_gltf((0, -0.01, 1.66)), 0.1)
         else:
-            res = bmesh.ops.create_cube(bm, size=size)
-            centre = (h + t) / 2
-        for v in res["verts"]:
-            v.co += centre
-        groups.append((name, list(res["verts"])))
-    bm.verts.index_update()
-    idx = [[v.index for v in verts] for _n, verts in groups]
-    bm.to_mesh(me)
-    bm.free()
-    me.uv_layers.new(name="UVMap")
-    ob = bpy.data.objects.new(me.name.replace("_Mesh", ""), me)
-    bpy.context.scene.collection.objects.link(ob)
-    for (name, _v), ids in zip(groups, idx):
-        vg = ob.vertex_groups.new(name=name)
-        vg.add(ids, 1.0, "REPLACE")
-    ob.parent = arm
-    mod = ob.modifiers.new("Armature", "ARMATURE")
-    mod.object = arm
-    bpy.context.view_layer.update()
-    for o in bpy.context.scene.objects:
-        o.select_set(True)
-    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_skins=True,
-                              export_animations=False, export_yup=True, export_materials="NONE")
-    # what LSLib adds when it exports a GR2 to glTF
-    chunks = build.read_glb(path)
-    js = json.loads(chunks[0][1])
-    order = {}
-    for i, n in enumerate(js["nodes"]):
-        if n.get("name") in joints:
-            order[n["name"]] = len(order) + 1
-    js["scenes"][0].setdefault("extensions", {})["EXT_lslib_profile"] = {
-        "MetadataVersion": 3, "SkeletonResourceID": SKEL_ID, "BoneOrder": order,
-        "ModelName": "HUM_F_NKD_Head_A" if head_only else "HUM_F_NKD_Body_A"}
-    js.setdefault("extensionsUsed", []).append("EXT_lslib_profile")
-    chunks[0][1] = json.dumps(js).encode()
-    build.write_glb(path, chunks)
+            v, f = _cube((h + t) / 2, 0.03 if "Finger" in n else 0.07)
+        tris.append(f + sum(len(x) for x in pos))
+        pos.append(v)
+        jnt.append(np.full(len(v), k))
+    pos = np.concatenate(pos)
+    tris = np.concatenate(tris)
+    nrm = fitting._vertex_normals(pos, tris)
+    joints4 = np.zeros((len(pos), 4), np.int64)
+    joints4[:, 0] = np.concatenate(jnt)
+    weights = np.zeros((len(pos), 4), np.float32)
+    weights[:, 0] = 1
+    name = "HUM_F_NKD_Head_A" if head_only else "HUM_F_NKD_Body_A"
+    mi = w.add_mesh(name, pos.astype(np.float32), nrm.astype(np.float32), np.zeros((len(pos), 2), np.float32),
+                    joints4, weights, tris)
+    w.add_node({"name": name, "mesh": mi, "skin": 0}, root=True)
+    order = {n: i + 1 for i, n in enumerate(names)}
+    w.json["scenes"][0]["extensions"] = {"EXT_lslib_profile": {
+        "MetadataVersion": 3, "SkeletonResourceID": SKEL_ID, "BoneOrder": order, "ModelName": name}}
+    w.json["extensionsUsed"] = ["EXT_lslib_profile"]
+    w.write(path)
 
 
 # ------------------------------------------------------------------ fake resource banks
@@ -250,7 +288,6 @@ def make_fake_game(root):
     make_banks().write(banks)
     real = os.environ.get("REAL_DIVINE")
     if real:  # store real LSF / GR2 files made by LSLib itself
-        from vroid_bg3_builder import tools
         dv = tools.Divine(real)
         dv.convert_resource(banks, os.path.join(root, "banks.lsf"))
         banks = os.path.join(root, "banks.lsf")
@@ -276,10 +313,15 @@ def make_fake_game(root):
     if real:
         return game, real, _profile(root)
     # fake Divine.exe
-    divine = os.path.join(root, "Divine.exe")
-    with open(divine, "w") as f:
-        f.write("#!/bin/sh\nexec \"%s\" \"%s\" \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_divine.py")))
-    os.chmod(divine, os.stat(divine).st_mode | stat.S_IEXEC)
+    if sys.platform == "win32":
+        divine = os.path.join(root, "Divine.cmd")
+        with open(divine, "w") as f:
+            f.write('@"%s" "%s" %%*\r\n' % (sys.executable, os.path.join(HERE, "fake_divine.py")))
+    else:
+        divine = os.path.join(root, "Divine.exe")
+        with open(divine, "w") as f:
+            f.write("#!/bin/sh\nexec \"%s\" \"%s\" \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_divine.py")))
+        os.chmod(divine, os.stat(divine).st_mode | stat.S_IEXEC)
     return game, divine, _profile(root)
 
 
@@ -399,7 +441,6 @@ def check_fit(base_blob, body_blob, keep=True):
 
 def to_text_formats(files, root):
     """Real-LSLib mode: turn the pak's GR2 / LSF back into glb / LSX with LSLib for inspection."""
-    from vroid_bg3_builder import tools
     dv = tools.Divine(os.environ["REAL_DIVINE"])
     work = os.path.join(root, "roundtrip")
     out = {}
@@ -440,24 +481,14 @@ def run(vrm, keep=True):
     game_dir, divine, local = make_fake_game(root)
     os.environ["LOCALAPPDATA"] = local
     os.environ["FAKE_DIVINE_LOG"] = os.path.join(root, "divine.log")
-    reset_scene()
-    addon.register()
     out = os.path.join(root, "out")
     os.makedirs(out)
-
-    from vroid_bg3_builder import vrm as vrmlib
-    info = vrmlib.VrmInfo(vrm)
-    parts = {}
-    for m in info.material_names():
-        slot = vrmlib.guess_slot(m)
-        if slot and not any(k in m.lower() for k in vrmlib.ALWAYS_PARTS):
-            parts[m] = {"slot": slot, "show_when": "Empty" if slot == "Underwear" else "Equipped"}
-        else:
-            parts[m] = {"slot": "", "show_when": "Always"}
+    _info, parts = build.part_options(vrm)
     print("parts:", json.dumps(parts, indent=0))
     opts = {"vrm": vrm, "body_type": "HUM_F", "name": "Test Girl", "out_dir": out, "game_dir": game_dir,
             "divine": divine, "keep_proportions": keep, "conform": 0.0, "height_mode": "TOTAL",
-            "height_scale": 1.0, "parts": parts, "install": True}
+            "height_scale": 1.0, "parts": parts, "install": True, "keep_stage": True,
+            "runtime_pak": RUNTIME_PAK}
     result = build.Builder(opts, lambda m: print("[build]", m)).run()
     print(result["message"])
 
@@ -494,7 +525,6 @@ def run(vrm, keep=True):
     base = [n for n in gr2s if n.endswith("_Base.GR2")][0]
     ref = os.path.join(root, "glb", "body.glb")
     if os.environ.get("REAL_DIVINE"):
-        from vroid_bg3_builder import tools
         ref = os.path.join(root, "glb", "body_roundtrip.glb")
         tools.Divine(os.environ["REAL_DIVINE"]).gr2_to_glb(os.path.join(root, "glb", "body.gr2"), ref)
     with open(ref, "rb") as f:
@@ -533,8 +563,8 @@ def run(vrm, keep=True):
     ms = open(os.path.join(local, "Larian Studios", "Baldur's Gate 3", "PlayerProfiles", "Public",
                            "modsettings.lsx"), encoding="utf-8").read()
     assert build.RUNTIME_MOD[2] in ms and desc["ModUUID"] in ms and "GustavX" in ms
+    assert os.path.isfile(os.path.join(mods, "VRoidAvatars.pak"))
     print("OK -", root)
-    addon.unregister()
     return root
 
 

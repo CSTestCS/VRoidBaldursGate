@@ -1,0 +1,108 @@
+name: Windows build and tests
+
+# Builds VRoidBG3AvatarMaker.exe on Windows, runs every test there (including the
+# real LSLib), launches the built .exe, and commits the .exe plus a test report to dist/.
+on:
+  push:
+    branches: ["claude/**", "main", "master"]
+    paths: ["app/**", "runtime_mod/**", "tests/**", "tools/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build requirements
+        run: python -m pip install numpy pillow pyinstaller lupa
+
+      - name: Download sample VRoid avatars (VRM 0.x and 1.0) from pixiv/three-vrm
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force samples | Out-Null
+          Invoke-WebRequest https://raw.githubusercontent.com/pixiv/three-vrm/v0.6.11/packages/three-vrm/examples/models/three-vrm-girl.vrm -OutFile samples/vrm0.vrm
+          Invoke-WebRequest https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm -OutFile samples/vrm1.vrm
+
+      - name: Build the in-game mod
+        run: python tools/build_release.py
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $log = "windows-test-report.txt"
+          "Windows build $(Get-Date -Format o) commit $env:GITHUB_SHA" | Out-File $log -Encoding utf8
+          $failed = 0
+          function Run($title, [scriptblock]$cmd) {
+            "`n=== $title" | Out-File $log -Append -Encoding utf8
+            $out = & $cmd 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            ($out -split "`n" | Select-Object -Last 25) -join "`n" | Out-File $log -Append -Encoding utf8
+            "=== exit $code" | Out-File $log -Append -Encoding utf8
+            if ($code -ne 0) { $script:failed++ }
+          }
+          Run "Lua runtime simulation" { python tests/test_runtime_lua.py }
+          Run "Builder VRM1 (stand-in LSLib)" { python tests/test_builder.py samples/vrm1.vrm }
+          Run "Builder VRM0 (stand-in LSLib)" { python tests/test_builder.py samples/vrm0.vrm }
+          Run "Builder VRM0 shared skeleton" { python tests/test_builder.py samples/vrm0.vrm --shared-skeleton }
+          Run "Download LSLib the way the program does" {
+            python -c "import sys; sys.path.insert(0,'app'); from vroid_bg3 import tools; print(tools.ensure_lslib())"
+          }
+          Run "Download the Script Extender the way the program does" {
+            python -c "import sys, os, tempfile; sys.path.insert(0,'app'); from vroid_bg3 import tools; d=tempfile.mkdtemp(); print(tools.install_script_extender(d)); assert os.path.getsize(os.path.join(d,'DWrite.dll')) > 10000"
+          }
+          $divine = python -c "import sys; sys.path.insert(0,'app'); from vroid_bg3 import tools; print(tools.find_divine())"
+          $env:REAL_DIVINE = $divine.Trim()
+          $env:VROID_FORCE_PRIVATE_DOTNET = "1"
+          Run "Builder VRM1 with real LSLib ($env:REAL_DIVINE)" { python tests/test_builder.py samples/vrm1.vrm }
+          Run "Builder VRM0 with real LSLib" { python tests/test_builder.py samples/vrm0.vrm }
+          Remove-Item Env:REAL_DIVINE
+          Remove-Item Env:VROID_FORCE_PRIVATE_DOTNET
+          Run "Program window (simulated user)" { python tests/test_gui.py samples/vrm0.vrm }
+          "`nFAILED: $failed" | Out-File $log -Append -Encoding utf8
+          Get-Content $log
+          "FAILED=$failed" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the .exe
+        run: python tools/build_release.py --exe
+
+      - name: Launch the .exe (self-test)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/VRoidBG3AvatarMaker.exe -ArgumentList "--selftest", "samples/vrm0.vrm", "selftest.json" -Wait -PassThru
+          "`n=== .exe self-test (exit $($p.ExitCode))" | Out-File windows-test-report.txt -Append -Encoding utf8
+          Get-Content selftest.json | Out-File windows-test-report.txt -Append -Encoding utf8
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { "FAILED=1" | Out-File $env:GITHUB_ENV -Append -Encoding utf8 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VRoidBG3AvatarMaker
+          path: |
+            dist/VRoidBG3AvatarMaker.exe
+            windows-test-report.txt
+
+      - name: Commit the .exe and the test report
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          Move-Item -Force windows-test-report.txt dist/windows-test-report.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/VRoidBG3AvatarMaker.exe dist/windows-test-report.txt
+          git commit -m "Windows build of VRoidBG3AvatarMaker.exe (tests failed: $env:FAILED)"
+          git pull --rebase origin $env:GITHUB_REF_NAME
+          git push origin HEAD:$env:GITHUB_REF_NAME
+
+      - name: Fail if a test failed
+        if: env.FAILED != '0'
+        run: exit 1

@@ -1,0 +1,456 @@
+"""VRoid Avatar Maker for Baldur's Gate 3: the program window.
+
+Pick a .vrm, choose the body type and which outfit parts follow which gear slots,
+press "Build and install". Everything else (LSLib, the .NET runtime it needs, the
+Script Extender, the VRoid Avatars mod, activating the mods) is done automatically.
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+import traceback
+import webbrowser
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from . import builder, game, gamedata, lspk, tools
+
+APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
+VERSION = "1.0.0"
+
+SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
+         ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
+         ("Amulet", "Amulet"), ("Ring", "Ring 1"), ("Ring2", "Ring 2"), ("VanityBody", "Camp clothes"),
+         ("VanityBoots", "Camp shoes")]
+SLOT_LABEL = dict(SLOTS)
+SLOT_ID = {v: k for k, v in SLOTS}
+WHEN = [("Equipped", "while equipped"), ("Empty", "while empty")]
+WHEN_LABEL = dict(WHEN)
+WHEN_ID = {v: k for k, v in WHEN}
+BODY_LABELS = ["%s  -  %s" % (k, v[0]) for k, v in gamedata.BODY_TYPES.items()]
+
+
+def resource_path(name):
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return os.path.join(base, name)
+    return os.path.join(os.path.dirname(__file__), "..", "..", "dist", name)
+
+
+def runtime_pak():
+    """The VRoid Avatars mod (.pak) shipped with the program (built from source when run from a checkout)."""
+    p = resource_path("VRoidAvatars.pak")
+    if os.path.isfile(p):
+        return os.path.abspath(p)
+    src = os.path.join(os.path.dirname(__file__), "..", "..", "runtime_mod", "VRoidAvatars")
+    if os.path.isdir(src):
+        out = os.path.join(tools.tools_dir(), "VRoidAvatars.pak")
+        lspk.write_package(out, lspk.collect_folder(src))
+        return out
+    return ""
+
+
+def settings_path():
+    return os.path.join(tools.tools_dir(), "settings.json")
+
+
+def load_settings():
+    try:
+        with open(settings_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(s):
+    try:
+        with open(settings_path(), "w", encoding="utf-8") as f:
+            json.dump(s, f, indent=1)
+    except OSError:
+        pass
+
+
+def default_out_dir():
+    docs = os.path.join(os.path.expanduser("~"), "Documents")
+    return os.path.join(docs if os.path.isdir(docs) else os.path.expanduser("~"), "VRoid BG3 Avatars")
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_NAME)
+        self.minsize(760, 640)
+        self.settings = load_settings()
+        self.queue = queue.Queue()
+        self.parts = {}          # material -> {"slot", "show_when"}
+        self.busy = False
+
+        style = ttk.Style(self)
+        if "vista" in style.theme_names():
+            style.theme_use("vista")
+        style.configure("Big.TButton", font=("Segoe UI", 11, "bold"), padding=8)
+        style.configure("Head.TLabel", font=("Segoe UI", 10, "bold"))
+
+        self.game_dir = tk.StringVar(value=self.settings.get("game_dir") or game.find_game())
+        self.vrm = tk.StringVar(value=self.settings.get("vrm", ""))
+        self.name_var = tk.StringVar(value=self.settings.get("name", ""))
+        body = self.settings.get("body_type", "HUM_F")
+        self.body = tk.StringVar(value=next((b for b in BODY_LABELS if b.startswith(body + " ")), BODY_LABELS[0]))
+        self.height_mode = tk.StringVar(value=self.settings.get("height_mode", "TOTAL"))
+        self.height_scale = tk.DoubleVar(value=self.settings.get("height_scale", 1.0))
+        self.keep = tk.BooleanVar(value=self.settings.get("keep_proportions", True))
+        self.conform = tk.DoubleVar(value=self.settings.get("conform", 0.0))
+        self.sel_slot = tk.StringVar()
+        self.sel_when = tk.StringVar()
+        self.status = tk.StringVar(value="Ready.")
+
+        self._build_ui()
+        self.refresh_game_status()
+        self.refresh_installed()
+        if self.vrm.get() and os.path.isfile(self.vrm.get()):
+            self.load_vrm(self.vrm.get(), keep_parts=self.settings.get("parts", {}))
+        self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ layout
+    def _build_ui(self):
+        outer = ttk.Frame(self, padding=10)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+
+        # 1. game
+        f = ttk.LabelFrame(outer, text=" 1. Baldur's Gate 3 ", padding=8)
+        f.grid(row=0, column=0, sticky="ew")
+        f.columnconfigure(1, weight=1)
+        ttk.Label(f, text="Game folder:").grid(row=0, column=0, sticky="w")
+        ttk.Label(f, textvariable=self.game_dir).grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Button(f, text="Change…", command=self.choose_game).grid(row=0, column=2)
+        self.game_status = ttk.Label(f, text="")
+        self.game_status.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        # 2. avatar
+        f = ttk.LabelFrame(outer, text=" 2. Avatar ", padding=8)
+        f.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        f.columnconfigure(1, weight=1)
+        ttk.Label(f, text="VRoid file (.vrm):").grid(row=0, column=0, sticky="w")
+        ttk.Entry(f, textvariable=self.vrm, state="readonly").grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(f, text="Browse…", command=self.choose_vrm).grid(row=0, column=2)
+        ttk.Label(f, text="Name:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(f, textvariable=self.name_var).grid(row=1, column=1, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Label(f, text="Body type to replace:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Combobox(f, textvariable=self.body, values=BODY_LABELS, state="readonly").grid(
+            row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Label(f, text="Shadowheart: HUM_F · Lae'zel: GTY_F · Astarion/Gale/Wyll: HUM_M · use the body type of "
+                          "the characters you want to replace", foreground="#555", wraplength=560).grid(
+            row=3, column=1, columnspan=2, sticky="w", padx=6)
+
+        adv = ttk.Frame(f)
+        adv.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        ttk.Label(adv, text="Match height by:").pack(side="left")
+        ttk.Radiobutton(adv, text="total height", value="TOTAL", variable=self.height_mode).pack(side="left", padx=4)
+        ttk.Radiobutton(adv, text="shoulders", value="SHOULDERS", variable=self.height_mode).pack(side="left", padx=4)
+        ttk.Label(adv, text="   Extra scale:").pack(side="left")
+        ttk.Spinbox(adv, from_=0.5, to=2.0, increment=0.05, width=6, textvariable=self.height_scale).pack(side="left")
+        adv2 = ttk.Frame(f)
+        adv2.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        ttk.Checkbutton(adv2, text="Keep the avatar's own proportions", variable=self.keep).pack(side="left")
+        ttk.Label(adv2, text="   Blend limb lengths toward the game body:").pack(side="left")
+        ttk.Scale(adv2, from_=0.0, to=1.0, variable=self.conform, length=140).pack(side="left", padx=4)
+
+        # 3. outfit parts
+        f = ttk.LabelFrame(outer, text=" 3. Outfit parts and gear slots ", padding=8)
+        f.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
+        outer.rowconfigure(2, weight=1)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(f, columns=("slot", "when"), height=7, selectmode="browse")
+        self.tree.heading("#0", text="Part (material)")
+        self.tree.heading("slot", text="Follows gear slot")
+        self.tree.heading("when", text="Shown")
+        self.tree.column("#0", width=260)
+        self.tree.column("slot", width=170)
+        self.tree.column("when", width=130)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(f, orient="vertical", command=self.tree.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        ed = ttk.Frame(f)
+        ed.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        ttk.Label(ed, text="Selected part follows:").pack(side="left")
+        self.slot_combo = ttk.Combobox(ed, textvariable=self.sel_slot, values=[l for _k, l in SLOTS],
+                                       state="disabled", width=18)
+        self.slot_combo.pack(side="left", padx=4)
+        self.slot_combo.bind("<<ComboboxSelected>>", self._on_edit)
+        ttk.Label(ed, text="shown").pack(side="left")
+        self.when_combo = ttk.Combobox(ed, textvariable=self.sel_when, values=[l for _k, l in WHEN],
+                                       state="disabled", width=14)
+        self.when_combo.pack(side="left", padx=4)
+        self.when_combo.bind("<<ComboboxSelected>>", self._on_edit)
+        ttk.Label(f, text="Example: Tops/Bottoms follow Body armour (shown while equipped), Shoes follow Feet; "
+                          "you can change this later in game with F10.", foreground="#555", wraplength=700).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        # 4. build
+        f = ttk.Frame(outer)
+        f.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        f.columnconfigure(1, weight=1)
+        self.build_btn = ttk.Button(f, text="Build and install avatar", style="Big.TButton", command=self.build)
+        self.build_btn.grid(row=0, column=0, sticky="w")
+        self.progress = ttk.Progressbar(f, mode="indeterminate")
+        self.progress.grid(row=0, column=1, sticky="ew", padx=10)
+        self.progress.grid_remove()
+        ttk.Button(f, text="Open output folder", command=self.open_output).grid(row=0, column=2)
+        ttk.Label(outer, textvariable=self.status, wraplength=720).grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.log_text = tk.Text(outer, height=7, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log_text.grid(row=5, column=0, sticky="nsew", pady=(4, 0))
+
+        # installed avatars
+        f = ttk.LabelFrame(outer, text=" Installed avatars ", padding=8)
+        f.grid(row=6, column=0, sticky="ew", pady=(8, 0))
+        f.columnconfigure(0, weight=1)
+        self.installed = tk.Listbox(f, height=3)
+        self.installed.grid(row=0, column=0, sticky="ew")
+        side = ttk.Frame(f)
+        side.grid(row=0, column=1, sticky="n", padx=(6, 0))
+        ttk.Button(side, text="Remove", command=self.remove_selected).pack(fill="x")
+        ttk.Button(side, text="Refresh", command=self.refresh_installed).pack(fill="x", pady=(4, 0))
+        ttk.Label(outer, text="In game: press F10 to choose which character uses which avatar. Turn on subtitles "
+                              "and speaker names in the game options for lip sync.", foreground="#555", wraplength=720).grid(
+            row=7, column=0, sticky="w", pady=(6, 0))
+
+    # ------------------------------------------------------------------ helpers
+    def log(self, msg):
+        self.queue.put(("log", msg))
+
+    def _poll(self):
+        try:
+            while True:
+                kind, payload = self.queue.get_nowait()
+                if kind == "log":
+                    self.log_text.configure(state="normal")
+                    self.log_text.insert("end", payload + "\n")
+                    self.log_text.see("end")
+                    self.log_text.configure(state="disabled")
+                    self.status.set(payload.splitlines()[0][:200])
+                elif kind == "done":
+                    self._finish(*payload)
+        except queue.Empty:
+            pass
+        self.after(100, self._poll)
+
+    def refresh_game_status(self):
+        g = self.game_dir.get()
+        if not g or not os.path.isdir(os.path.join(g, "Data")):
+            self.game_status.configure(text="Baldur's Gate 3 was not found. Press Change… and pick the game folder "
+                                            "(the one that contains 'Data' and 'bin').", foreground="#b00")
+            return False
+        se = game.script_extender_installed(g)
+        self.game_status.configure(
+            text="Found. Script Extender: %s." % ("installed" if se else "will be installed automatically"),
+            foreground="#070")
+        return True
+
+    def refresh_installed(self):
+        self.installed.delete(0, "end")
+        self._installed = game.installed_avatars()
+        for d in self._installed:
+            self.installed.insert("end", "%s   (%s body)" % (d.get("Name", d.get("Id")), d.get("BodyType", "?")))
+        if not self._installed:
+            self.installed.insert("end", "(none yet)")
+
+    def choose_game(self):
+        d = filedialog.askdirectory(title="Select the Baldur's Gate 3 folder (contains Data and bin)")
+        if d:
+            if not os.path.isdir(os.path.join(d, "Data")) and os.path.isdir(os.path.join(os.path.dirname(d), "Data")):
+                d = os.path.dirname(d)
+            self.game_dir.set(os.path.normpath(d))
+            self.refresh_game_status()
+
+    def choose_vrm(self):
+        p = filedialog.askopenfilename(title="Choose your VRoid avatar",
+                                       filetypes=[("VRoid / VRM avatar", "*.vrm"), ("All files", "*.*")])
+        if p:
+            self.load_vrm(p)
+
+    def load_vrm(self, path, keep_parts=None):
+        try:
+            info, parts = builder.part_options(path)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, "This file could not be read as a VRoid avatar:\n\n%s" % e)
+            return
+        for m, v in (keep_parts or {}).items():
+            if m in parts:
+                parts[m] = v
+        self.vrm.set(path)
+        if not self.name_var.get() or keep_parts is None:
+            self.name_var.set(info.title)
+        self.parts = parts
+        self.tree.delete(*self.tree.get_children())
+        for m, v in sorted(parts.items(), key=lambda kv: kv[1].get("slot", "") == ""):  # gear-linked first
+            self.tree.insert("", "end", iid=m, text=m, values=self._row(v))
+        self.status.set("%s: %d parts, %d expressions found." % (info.title, len(parts), len(info.expressions)))
+
+    @staticmethod
+    def _row(v):
+        if not v.get("slot"):
+            return (SLOT_LABEL[""], "always")
+        return (SLOT_LABEL.get(v["slot"], v["slot"]), WHEN_LABEL.get(v.get("show_when", "Equipped"), "while equipped"))
+
+    def _on_select(self, _e=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        v = self.parts[sel[0]]
+        self.slot_combo.configure(state="readonly")
+        self.sel_slot.set(SLOT_LABEL.get(v.get("slot", ""), ""))
+        self.when_combo.configure(state="readonly" if v.get("slot") else "disabled")
+        self.sel_when.set(WHEN_LABEL.get(v.get("show_when", "Equipped"), WHEN_LABEL["Equipped"]))
+
+    def _on_edit(self, _e=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        slot = SLOT_ID.get(self.sel_slot.get(), "")
+        when = WHEN_ID.get(self.sel_when.get(), "Equipped")
+        self.parts[sel[0]] = {"slot": slot, "show_when": when if slot else "Always"}
+        self.tree.item(sel[0], values=self._row(self.parts[sel[0]]))
+        self.when_combo.configure(state="readonly" if slot else "disabled")
+
+    def open_output(self):
+        d = self.settings.get("out_dir") or default_out_dir()
+        os.makedirs(d, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(d)  # noqa
+        else:
+            webbrowser.open("file://" + d)
+
+    def remove_selected(self):
+        sel = self.installed.curselection()
+        if not sel or not self._installed:
+            return
+        d = self._installed[sel[0]]
+        if messagebox.askyesno(APP_NAME, "Remove the avatar '%s' from the game?" % d.get("Name")):
+            game.remove_avatar(d)
+            self.refresh_installed()
+            self.log("Removed %s." % d.get("Name"))
+
+    # ------------------------------------------------------------------ build
+    def options(self):
+        return {
+            "vrm": self.vrm.get(), "body_type": self.body.get().split()[0], "name": self.name_var.get().strip(),
+            "out_dir": self.settings.get("out_dir") or default_out_dir(), "game_dir": self.game_dir.get(),
+            "keep_proportions": bool(self.keep.get()), "conform": float(self.conform.get()),
+            "height_mode": self.height_mode.get(), "height_scale": float(self.height_scale.get() or 1.0),
+            "parts": dict(self.parts), "install": True,
+        }
+
+    def build(self):
+        if self.busy:
+            return
+        if not self.refresh_game_status():
+            messagebox.showwarning(APP_NAME, "Please select the Baldur's Gate 3 folder first.")
+            return
+        if not self.vrm.get() or not os.path.isfile(self.vrm.get()):
+            messagebox.showwarning(APP_NAME, "Please choose your VRoid avatar (.vrm) first.")
+            return
+        opts = self.options()
+        self.settings.update({k: opts[k] for k in ("vrm", "body_type", "name", "game_dir", "keep_proportions",
+                                                    "conform", "height_mode", "height_scale", "parts")})
+        save_settings(self.settings)
+        self.busy = True
+        self.build_btn.configure(state="disabled")
+        self.progress.grid()
+        self.progress.start(12)
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+        threading.Thread(target=self._build_thread, args=(opts,), daemon=True).start()
+
+    def _build_thread(self, opts):
+        try:
+            result = run_build(opts, self.log)
+            self.queue.put(("done", (True, result["message"])))
+        except Exception as e:
+            self.log(traceback.format_exc())
+            self.queue.put(("done", (False, str(e))))
+
+    def _finish(self, ok, msg):
+        self.busy = False
+        self.progress.stop()
+        self.progress.grid_remove()
+        self.build_btn.configure(state="normal")
+        self.refresh_game_status()
+        self.refresh_installed()
+        if ok:
+            self.status.set(msg)
+            messagebox.showinfo(APP_NAME, msg + "\n\nStart Baldur's Gate 3, load a save and press F10 to choose "
+                                               "which character uses the avatar.")
+        else:
+            self.status.set("Build failed: " + msg)
+            messagebox.showerror(APP_NAME, "The avatar could not be built:\n\n" + msg)
+
+
+def run_build(opts, log=print):
+    """The whole job behind the button (also used by the self-test)."""
+    divine = tools.Divine(opts.get("divine") or tools.ensure_lslib(log), log)
+    opts = dict(opts)
+    opts["divine"] = divine
+    opts.setdefault("runtime_pak", runtime_pak())
+    result = builder.Builder(opts, log).run()
+    if opts.get("install") and opts.get("game_dir") and not game.script_extender_installed(opts["game_dir"]):
+        log("Installing the BG3 Script Extender...")
+        try:
+            tag = tools.install_script_extender(game.bin_dir(opts["game_dir"]))
+            log("Script Extender %s installed" % tag)
+            result["message"] += " Script Extender installed."
+        except Exception as e:
+            log("Could not install the Script Extender automatically: %s" % e)
+            result["message"] += (" Note: the Script Extender could not be installed automatically (%s); "
+                                  "install it with BG3 Mod Manager." % e)
+    return result
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "--selftest":
+        return selftest(argv[1:])
+    app = App()
+    app.mainloop()
+    return 0
+
+
+def selftest(args):
+    """Non-interactive check used by the release build: opens and closes the window, reads a VRM."""
+    report = {"version": VERSION, "python": sys.version, "frozen": bool(getattr(sys, "frozen", False))}
+    try:
+        import numpy
+        import PIL
+        report["numpy"] = numpy.__version__
+        report["pillow"] = PIL.__version__
+        report["runtime_pak"] = bool(runtime_pak())
+        app = App()
+        app.update()
+        if args and args[0].lower().endswith(".vrm"):
+            app.load_vrm(args[0])
+            report["parts"] = app.parts
+            from . import dds, gltf
+            g = gltf.Gltf(args[0])
+            if g.json.get("images"):
+                rgba = builder.decode_image(g.image_bytes(0))
+                report["texture"] = [list(rgba.shape), len(dds.encode(rgba)[0])]
+        app.destroy()
+        report["ok"] = True
+    except Exception:
+        report["ok"] = False
+        report["error"] = traceback.format_exc()
+    out = next((a for a in args if a.endswith(".json")), None)
+    text = json.dumps(report, indent=1)
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        print(text)
+    return 0 if report["ok"] else 1

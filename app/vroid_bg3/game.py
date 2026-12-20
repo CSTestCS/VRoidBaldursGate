@@ -148,3 +148,51 @@ def install_pak(pak_path):
 
 def script_extender_installed(game_dir):
     return os.path.isfile(os.path.join(bin_dir(game_dir), "DWrite.dll"))
+
+
+def unregister_mod(mod_uuid):
+    """Remove a mod from modsettings.lsx (backup kept next to it)."""
+    path = modsettings_path()
+    if not os.path.isfile(path):
+        return False
+    shutil.copy2(path, path + ".vroid-backup")
+    tree = ET.parse(path)
+    changed = False
+    for parent in tree.getroot().iter():
+        for child in list(parent):
+            if child.tag == "node" and child.get("id") in ("ModuleShortDesc", "Module"):
+                if any(a.get("id") == "UUID" and a.get("value") == mod_uuid for a in child.findall("attribute")):
+                    parent.remove(child)
+                    changed = True
+    if changed:
+        tree.write(path, encoding="utf-8", xml_declaration=True)
+    return changed
+
+
+def installed_avatars():
+    """Avatar packs in the game's Mods folder: list of dicts (Name, Id, BodyType, ModUUID, Pak)."""
+    import json
+    from . import lspk
+    out = []
+    d = mods_dir()
+    if not os.path.isdir(d):
+        return out
+    for fn in sorted(os.listdir(d)):
+        if not (fn.startswith("VRoidAvatar_") and fn.lower().endswith(".pak")):
+            continue
+        path = os.path.join(d, fn)
+        try:
+            files = lspk.read_package(path)
+            desc = next(json.loads(v) for k, v in files.items() if k.endswith("/VRoidAvatar.json"))
+            desc["Pak"] = path
+            out.append(desc)
+        except Exception:
+            out.append({"Name": fn[12:-4], "Id": fn[12:-4], "BodyType": "?", "ModUUID": "", "Pak": path})
+    return out
+
+
+def remove_avatar(desc):
+    if os.path.isfile(desc["Pak"]):
+        os.remove(desc["Pak"])
+    if desc.get("ModUUID"):
+        unregister_mod(desc["ModUUID"])

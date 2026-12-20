@@ -10,104 +10,88 @@ Replace any character in Baldur's Gate 3 (Steam) with your own VRoid Studio avat
 * You decide which parts of the avatar's outfit belong to which **gear slot**, so the avatar
   shows its jacket only while body armour is equipped, its shoes only with boots, and so on.
 
-Everything is done with buttons: no command prompt, no `.bat` files.
+## How to use it
 
-## What you get (in `dist/`)
+1. Download **`dist/VRoidBG3AvatarMaker.exe`** and double-click it. Nothing needs to be
+   installed. (Windows may show "Windows protected your PC" because the program isn't signed:
+   click *More info*, then *Run anyway*.)
+2. The program finds Baldur's Gate 3 by itself (or press *Change…* and pick the game folder).
+3. *Browse…* to your avatar exported from VRoid Studio (`.vrm`, VRM 0.x or 1.0).
+4. Pick the **body type** of the characters you want to replace (Shadowheart: HUM_F,
+   Lae'zel: GTY_F, Astarion/Gale/Wyll: HUM_M…).
+5. Check the outfit parts list: pieces like *Tops*, *Bottoms* and *Shoes* are already linked to
+   body armour and boots. Select a part and choose its gear slot and whether it is shown while
+   the slot is equipped or while it is empty (e.g. underwear). Up to 6 linked parts.
+6. Press **Build and install avatar**.
 
-| File | What it is |
-|---|---|
-| `vroid_bg3_avatar_builder.zip` | Blender add-on that turns a `.vrm` into an avatar pack and installs everything. It carries the in-game mod, so it is the only file you need. |
-| `VRoidAvatars.zip` | The in-game mod, for BG3 Mod Manager users who prefer to install it themselves. |
-| `VRoidAvatars.pak` | The same mod as a bare `.pak`. |
-
-## Install (once)
-
-1. Install **Blender 4.2 or newer** (free, blender.org or Steam).
-2. In Blender: *Edit > Preferences > Get Extensions*, open the drop-down arrow at the top right,
-   choose **Install from Disk…** and pick `vroid_bg3_avatar_builder.zip`.
-3. In the 3D viewport press **N** and open the **VRoid BG3** tab. In *1. One-time setup*:
-   * The game folder is found automatically for Steam (press the magnifier if it isn't).
-   * **Download** LSLib (Norbyte's converter for BG3 files).
-   * **Get .NET 8** opens Microsoft's download page; install the *.NET Desktop Runtime 8*
-     (LSLib needs it).
-   * **Install** the Script Extender (or use BG3 Mod Manager: *Tools > Download and Extract
-     the Script Extender*).
-   * **Install VRoid Avatars Mod** copies the mod to the game and activates it.
-
-If you use **BG3 Mod Manager**, press *Refresh* after building: the mods appear in the active
-list. Keep *VRoid Avatars* above the avatar packs and *Save Order*.
-
-## Make an avatar
-
-In the **VRoid BG3** tab:
-
-1. **VRM file**: your avatar exported from VRoid Studio (VRM 0.x or 1.0).
-2. **Body type**: the body of the characters you want to replace (e.g. *HUM_F* for Shadowheart,
-   *GTY_F* for Lae'zel…). Build once per body type you need.
-3. **Match height by**: total height, or shoulder height (keeps hands and weapons closer to
-   where the animations expect them). *Extra scale* lets you make the avatar taller or smaller.
-4. **Keep avatar proportions** (on by default) ships a skeleton with your avatar's own joint
-   positions. *Conform limb lengths* blends towards the game body (1 = exactly the game's limbs).
-5. **Read Outfit Parts** lists the avatar's materials. Link outfit pieces to gear slots:
-   * *Show when equipped*: e.g. the jacket only appears while body armour is worn.
-   * *Show when empty*: e.g. underwear or bare feet that appear when the slot is empty.
-   * *Always visible*: skin, face, hair, eyes.
-   Up to 6 linked parts per avatar. Common VRoid names are pre-filled (Tops/Bottoms > Body
-   Armour, Shoes > Boots…).
-6. **Build Avatar Pack**. With *Install into the game* checked, the pack is copied to the game and
-   activated. The pack (`.pak`) and a BG3 Mod Manager `.zip` are also saved in the output folder
-   (*Open Output Folder*).
-
-The first build reads the game's resource files and takes a few minutes; later builds take
-seconds.
+That's all. The first time, the program also downloads what it needs: LSLib (Norbyte's converter
+for BG3 files), a private copy of the .NET runtime LSLib runs on (only if .NET isn't already
+installed; nothing is installed system-wide), and the BG3 Script Extender, which it puts into the
+game's `bin` folder. It then installs the *VRoid Avatars* mod and your avatar pack into the game
+and activates both. The first build reads the game's resource files and takes a few minutes; later
+builds take seconds. The *Installed avatars* list lets you remove an avatar again.
 
 ## In the game
 
-Press **F10** to open the *VRoid Avatars* window:
+Load a save and press **F10** to open the *VRoid Avatars* window:
 
 * **Characters**: choose an avatar for each party member or origin character. *Every save*
   makes the choice global; otherwise it is stored in the current save.
 * **Outfit Parts**: change which gear slot each outfit part follows, live.
-* **Face**: lip sync speed and strength, mood from dialogue text, mood from combat/health/
-  statuses, blinking, and what to do when the speaker can't be identified.
+* **Face**: lip sync on/off, speaking speed, mouth and expression strength, expressions from
+  dialogue words and from combat/health/statuses, blinking, and which avatar moves its mouth
+  when a subtitle line has no speaker name.
 * **Diagnostics**: re-apply avatars, list the meshes on a character, show the on-screen texts
   the lip sync reads, and the mod's log.
 
 **Turn on subtitles and speaker names** in the game's options: lip sync and dialogue mood are
 read from the subtitles (Script Extender mods can't access the voice audio).
 
-Console command (Script Extender console): `!vroid list`, `!vroid apply <uuid> <avatarId>`,
-`!vroid clear <uuid>`.
+## Options in the program
+
+* **Match height by**: total height, or shoulder height (keeps hands and weapons closer to where
+  the animations expect them). *Extra scale* makes the avatar taller or smaller.
+* **Keep the avatar's own proportions** (on by default) ships a skeleton with your avatar's own
+  joint positions. *Blend limb lengths toward the game body* moves them towards the game's
+  (all the way right = exactly the game's limbs). Turning *Keep* off uses the game's skeleton,
+  which is the most compatible choice if animations look wrong.
+
+Each build is also saved in *Documents\VRoid BG3 Avatars* as a `.pak` and a BG3 Mod Manager
+`.zip`, if you prefer to manage mods yourself. `dist/VRoidAvatars.zip` is the in-game mod on its
+own, for BG3 Mod Manager (the program installs it automatically).
 
 ## How it works
 
-* **Builder (Blender add-on)**: imports the game's body skeleton (from your own game files via
-  LSLib) and the VRM, faces and scales the avatar, maps the VRM humanoid bones to BG3's bones,
-  poses the avatar into BG3's rest pose, transfers the skin weights (including twist bones),
-  and exports GR2 models with the VRoid blend shapes. Visual, material, texture, skeleton and
-  character-visual resources are cloned from the game's own templates, with one character
-  visual per combination of linked outfit parts.
-* **Runtime (Script Extender Lua mod)**: swaps a character's visual to the avatar's character
-  visual that matches the currently equipped gear, and re-applies it when equipment changes.
-  Two swap methods are tried, and the client checks that the avatar is really shown before the
-  method is kept. On the client, subtitles are turned into visemes (aa/ih/ou/ee/oh) and moods,
-  and written to the avatar's blend shapes each frame.
+* **The program** reads the game body's skeleton from your own game files (through LSLib) and
+  your VRM, turns and scales the avatar, maps the VRM humanoid bones to BG3's bones, poses the
+  avatar into BG3's rest pose, transfers the skin weights (including twist bones), and writes GR2
+  models with the VRoid blend shapes. Visual, material, texture, skeleton and character-visual
+  resources are cloned from the game's own templates, with one character visual per combination
+  of linked outfit parts. No game files are shipped.
+* **The in-game mod** (Script Extender Lua) swaps a character's visual to the avatar's
+  character visual that matches the currently equipped gear, and re-applies it when equipment
+  changes. Two swap methods are tried, and the client checks that the avatar is really shown
+  before the method is kept. On the client, subtitles are turned into visemes (aa/ih/ou/ee/oh)
+  and moods and written to the avatar's blend shapes each frame.
 
 ## Limitations and honesty
 
 * **This was built without being able to run Baldur's Gate 3.** It follows the Script Extender
-  and LSLib source code and the modding community's documentation. What was tested:
+  and LSLib source code and the modding community's documentation. What is tested:
   * the in-game Lua logic, in a simulation of the game API (`tests/test_runtime_lua.py`);
-  * the whole Blender build pipeline, on two VRoid sample avatars (VRM 0.x and 1.0) against a
-    synthetic BG3-style game install (`tests/test_builder_bpy.py`), both with a stand-in converter
-    and with **real LSLib** built from source (the GR2 models, LSF resources and `.pak` files it
-    produces are read back by LSLib);
-  * installing the add-on in Blender and driving it through its buttons
-    (`tests/test_addon_install_bpy.py`).
+  * the whole avatar build, on two VRoid sample avatars (VRM 0.x and 1.0) against a synthetic
+    BG3-style game install (`tests/test_builder.py`), with a stand-in converter and with **real
+    LSLib** (the GR2 models, LSF resources and `.pak` files are read back by LSLib), checking
+    that bone orientations match the game skeleton, limbs follow the game's pose, the height
+    matches and the lip-sync shapes survive;
+  * the program window, driven like a user: choose a VRM, change a gear slot, build, install,
+    remove (`tests/test_gui.py`);
+  * the Windows build: `.github/workflows/windows.yml` runs all of the above on Windows, builds the
+    `.exe`, launches it, and commits it with `dist/windows-test-report.txt`.
 
   What could not be tested is the game itself: whether the engine accepts the generated
   resources, how the swap behaves in every situation, and BG3's real bone names (they are read
-  from your game files at build time; mapping has name and position fallbacks).
+  from your game files at build time; the mapping has name and position fallbacks).
 * Lip sync is an approximation from subtitle text and timing, not from the audio.
 * Gear on the avatar: by default the game's own armour meshes are hidden so the avatar's outfit
   parts can be used instead (*Hide BG3 armour meshes on avatars* in the Characters tab).
@@ -116,25 +100,26 @@ Console command (Script Extender console): `!vroid list`, `!vroid apply <uuid> <
 
 ## Troubleshooting
 
-* **Avatar doesn't appear**: open *Diagnostics*, press *Re-apply all avatars*; in *Characters* try the
-  other *Method*. Make sure the Script Extender is installed and both mods are active.
-* **Animations look wrong / body distorted**: rebuild with *Keep avatar proportions* off (uses the
-  game skeleton; most compatible), or raise *Conform limb lengths*.
+* **Avatar doesn't appear**: in the F10 window open *Diagnostics*, press *Re-apply all avatars*;
+  in *Characters* try the other *Method*. The Script Extender's console (and the mod's log in
+  *Diagnostics*) shows what happened.
+* **Animations look wrong / body distorted**: rebuild with *Keep the avatar's own proportions*
+  off, or move the *Blend limb lengths* slider to the right.
 * **No lip sync**: subtitles and speaker names must be on. *Diagnostics > Show on-screen texts*
   shows what the mod can read; the subtitle patterns can be edited there.
-* **Build fails mentioning .NET**: install the .NET 8 Desktop Runtime (*Get .NET 8* button).
-* Your original `modsettings.lsx` is backed up as `modsettings.lsx.vroid-backup` before the
-  add-on activates mods.
+* Your original `modsettings.lsx` is backed up as `modsettings.lsx.vroid-backup` whenever the
+  program changes the active mods.
 
 ## Development
 
+* `app/` – the program (Python: numpy, Pillow, tkinter); `app/VRoidBG3AvatarMaker.py` is the
+  entry point.
 * `runtime_mod/` – the Script Extender mod (Lua).
-* `blender_addon/vroid_bg3_builder/` – the Blender add-on.
-* `tools/build_release.py` – builds `dist/`.
-* `tests/` – the tests listed above (Blender ones run with the `bpy` Python module:
-  `python tests/test_builder_bpy.py avatar.vrm [--shared-skeleton]`; set `REAL_DIVINE` to a Divine
-  executable to use real LSLib).
+* `tools/build_release.py [--exe]` – builds `dist/` (the `.exe` needs PyInstaller on Windows).
+* `tests/` – the tests listed above: `python tests/test_builder.py avatar.vrm [--shared-skeleton]`
+  (set `REAL_DIVINE` to a Divine executable to use real LSLib), `python tests/test_gui.py avatar.vrm`,
+  `python tests/test_runtime_lua.py` (needs `lupa`).
 
 Credits: Norbyte's [BG3 Script Extender](https://github.com/Norbyte/bg3se) and
-[LSLib](https://github.com/Norbyte/lslib) (downloaded by the add-on, not bundled), the BG3
+[LSLib](https://github.com/Norbyte/lslib) (downloaded by the program, not bundled), the BG3
 modding community wiki, and pixiv's VRM specification.

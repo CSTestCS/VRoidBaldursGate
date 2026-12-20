@@ -14,7 +14,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "blender_addon", "vroid_bg3_builder"))
+sys.path.insert(0, os.path.join(HERE, "..", "app", "vroid_bg3"))
 import lspk  # noqa: E402
 
 LOG = os.environ.get("FAKE_DIVINE_LOG")

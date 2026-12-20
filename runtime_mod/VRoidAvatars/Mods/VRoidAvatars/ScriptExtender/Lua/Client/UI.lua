@@ -27,7 +27,7 @@ function UI.BuildCharacters(tab)
     tab:AddText("Choose an avatar for each character. Avatars must be built for the character's body type.")
     local names, ids = avatarOptions()
     if #ids == 1 then
-        tab:AddText("No avatar packs found. Build one with the VRoid Avatar Builder add-on for Blender and enable it in your mod manager.")
+        tab:AddText("No avatar packs found. Build one with VRoidBG3AvatarMaker.exe (it installs and activates it for you).")
     end
     for _, c in ipairs(UI.ServerState.Characters or {}) do
         local applied = UI.ServerState.Applied[c.Uuid]

@@ -1,6 +1,6 @@
 """Collects what an avatar needs from the player's own game files.
 
-Nothing from the game is shipped with this add-on: the body skeleton and the
+Nothing from the game is shipped with this app: the body skeleton and the
 resource layouts (visual, material, texture, character visual, skeleton banks)
 are read from the installed game, cached, and cloned when an avatar is built.
 """
