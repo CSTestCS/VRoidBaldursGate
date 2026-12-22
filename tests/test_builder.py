@@ -211,6 +211,31 @@ def resource(attrs, kids=None):
     return lsx.make_node("Resource", attrs, kids)
 
 
+HEAD_SKEL_ID = "11111111-0000-0000-0000-0000000000aa"
+HEAD_CCAV = "33333333-0000-0000-0000-000000000001"
+
+
+def appearance_visuals_lsx():
+    """The game's CharacterCreationAppearanceVisuals file (heads, hair, beards...)."""
+    def entry(uid, slot, visual):
+        return lsx.make_node("CharacterCreationAppearanceVisual", [
+            A("BodyShape", "uint8", "0"), A("BodyType", "uint8", "1"),
+            A("DisplayName", "TranslatedString", ""), A("HeadAppearanceUUID", "guid", ""),
+            A("RaceUUID", "guid", "0eb594cb-8820-4be6-a58d-8be7a1a98fba"), A("SlotName", "FixedString", slot),
+            A("UUID", "guid", uid), A("VisualResource", "guid", visual)])
+    root = ET.Element("save")
+    ET.SubElement(root, "version", {"major": "4", "minor": "0", "revision": "9", "build": "322"})
+    reg = ET.SubElement(root, "region", {"id": "CharacterCreationAppearanceVisuals"})
+    top = lsx.make_node("CharacterCreationAppearanceVisuals", [], [
+        entry(HEAD_CCAV, "Head", HEAD_ID), entry("33333333-0000-0000-0000-000000000002", "Hair", HAIR_ID),
+        entry("33333333-0000-0000-0000-000000000003", "Piercing", HAIR_ID),
+        entry("33333333-0000-0000-0000-000000000004", "Beard", HAIR_ID),
+        entry("33333333-0000-0000-0000-000000000005", "Horns", HAIR_ID),
+        entry("33333333-0000-0000-0000-000000000006", "Tail", HAIR_ID)])
+    reg.append(top)
+    return ET.tostring(root, encoding="unicode").encode("utf-8")
+
+
 def make_banks():
     doc = lsx.Document()
     body_src = MODEL_DIR + "/HUM_F_NKD_Body_A.GR2"
@@ -226,9 +251,13 @@ def make_banks():
         lsx.make_node("Objects", [A("LOD", "uint8", "1"), A("MaterialID", "FixedString", BODY_MAT),
                                   A("ObjectID", "FixedString", "HUM_F_NKD_Body_A.HUM_F_NKD_Body_A_Mesh.1")])]))
     doc.add("VisualBank", resource([
-        A("ID", "FixedString", HEAD_ID), A("Name", "LSString", "HUM_F_NKD_Head_A"),
+        A("AttachBone", "FixedString", ""), A("ID", "FixedString", HEAD_ID), A("Name", "LSString", "HUM_F_NKD_Head_A"),
+        A("NeedsSkeletonRemap", "bool", "True"), A("SkeletonResource", "FixedString", HEAD_SKEL_ID),
+        A("Slot", "FixedString", "Head"),
         A("SourceFile", "LSWString", MODEL_DIR + "/HUM_F_NKD_Head_A.GR2"),
-        A("Template", "FixedString", MODEL_DIR + "/HUM_F_NKD_Head_A.Dummy_Root.0")]))
+        A("Template", "FixedString", MODEL_DIR + "/HUM_F_NKD_Head_A.Dummy_Root.0")],
+        [lsx.make_node("Objects", [A("LOD", "uint8", "0"), A("MaterialID", "FixedString", BODY_MAT),
+                                   A("ObjectID", "FixedString", "HUM_F_NKD_Head_A.HUM_F_NKD_Head_A_Mesh.0")])]))
     doc.add("VisualBank", resource([
         A("ID", "FixedString", HAIR_ID), A("Name", "LSString", "HUM_F_Hair_Long_A"),
         A("SourceFile", "LSWString", MODEL_DIR + "/HUM_F_Hair_Long_A.GR2")],
@@ -338,6 +367,7 @@ def make_fake_game(root):
         ("Public/Shared/Stats/Generated/Data/Armor.txt", b"x"),
         ("Public/Shared/Origins/Origins.lsx", origins_lsx()),
         ("Public/Shared/Races/Races.lsx", races_lsx()),
+        ("Public/Shared/CharacterCreation/CharacterCreationAppearanceVisuals.lsx", appearance_visuals_lsx()),
     ])
     ext = ".gr2" if real else ".glb"
     with open(os.path.join(glbs, "body" + ext), "rb") as f:
@@ -606,7 +636,7 @@ def run(vrm, keep=True):
     folder = "VRoidAvatar_" + result["id"]
     desc = json.loads(files["Mods/%s/VRoidAvatar.json" % folder])
     print(json.dumps({k: v for k, v in desc.items() if k != "Combos"}, indent=1))
-    assert desc["Format"] == 1 and desc["Combos"]["0"]["Template"]
+    assert desc["Format"] == 1 and desc["Combos"]["0"]["Appearance"]
     n_opt = len(desc["OptionalParts"])
     assert len(desc["Combos"]) == 1 << n_opt
     assert desc["Expressions"].get("aa"), "lip sync shape missing"
@@ -656,22 +686,30 @@ def run(vrm, keep=True):
 
     res = ET.fromstring(files["Public/%s/Content/Assets/Characters/[PAK]_VRoid_%s/_merged.lsf" % (folder, result["id"])])
     regions = {r.get("id") for r in res.findall("region")}
-    assert {"VisualBank", "MaterialBank", "TextureBank", "CharacterVisualBank"} <= regions, regions
+    assert {"VisualBank", "MaterialBank", "TextureBank", "SkeletonBank"} <= regions, regions
     assert "SkeletonBank" in regions, "the avatar has a rig of its own"
+    assert "CharacterVisualBank" not in regions, "the character's own visual is never replaced"
     own_skel = lsx.attr(lsx.bank_resources(res, "SkeletonBank")[0], "ID")
     visuals = {lsx.attr(v, "ID"): v for v in lsx.bank_resources(res, "VisualBank")}
-    for cv in lsx.bank_resources(res, "CharacterVisualBank"):
-        rig = visuals[lsx.attr(cv, "BaseVisual")]
-        assert lsx.attr(rig, "SkeletonResource") == SKEL_ID, "base visual must be the game's rig"
-        assert not lsx.children(rig, "Objects"), "the game's rig draws nothing"
-        slots = [lsx.attr(sl, "VisualResource") for sl in lsx.children(cv, "Slots")]
-        assert set(desc["Visuals"]) >= set(slots) and slots, slots
+    assert set(visuals) == set(desc["Visuals"])
     for vid in desc["Visuals"]:
         v = visuals[vid]
         assert lsx.attr(v, "SkeletonResource") == own_skel and lsx.attr(v, "NeedsSkeletonRemap") == "True"
         assert lsx.children(v, "Objects")
-    for cv in lsx.bank_resources(res, "CharacterVisualBank"):
-        assert not lsx.children(cv, "MaterialOverrides")
+    assert not any(n.startswith("Public/%s/RootTemplates" % folder) for n in names), "no templates any more"
+    # the avatar's parts are character-creation appearance visuals, like heads and hair
+    cc = ET.fromstring(files["Public/%s/CharacterCreation/CharacterCreationAppearanceVisuals.lsx" % folder])
+    entries = [n for n in cc.iter("node") if lsx.attr(n, "SlotName") is not None]
+    assert len(entries) == 1 + n_opt
+    assert {lsx.attr(n, "UUID") for n in entries} == set(desc["Appearance"])
+    assert {lsx.attr(n, "VisualResource") for n in entries} == set(desc["Visuals"])
+    slots = [lsx.attr(n, "SlotName") for n in entries]
+    assert slots[0] == "Head" and len(set(slots)) == len(slots), slots
+    assert all(lsx.attr(n, "RaceUUID") == "00000000-0000-0000-0000-000000000000" for n in entries)
+    assert set(desc["Slots"]) == set(slots)
+    for m, combo in desc["Combos"].items():
+        assert combo["Appearance"][0] == [lsx.attr(n, "UUID") for n in entries][0]
+        assert len(combo["Appearance"]) == 1 + bin(int(m)).count("1")
     for mat in lsx.bank_resources(res, "MaterialBank"):
         assert not lsx.children(mat, "VirtualTextureParameters")
     tex_ids = {lsx.attr(t, "ID") for t in lsx.bank_resources(res, "TextureBank")}
@@ -685,8 +723,6 @@ def run(vrm, keep=True):
             assert lsx.attr(v, "SourceFile") in files
         else:  # the game's rig, from the game's own files
             assert lsx.attr(v, "SourceFile") == MODEL_DIR + "/HUM_F_NKD_Body_A.GR2", lsx.attr(v, "SourceFile")
-    rt = ET.fromstring(files["Public/%s/RootTemplates/_merged.lsf" % folder])
-    assert len(lsx.iter_template_objects(rt)) == 1 << n_opt
 
     # install + activation
     mods = os.path.join(local, "Larian Studios", "Baldur's Gate 3", "Mods")

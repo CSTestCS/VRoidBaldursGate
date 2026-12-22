@@ -7,7 +7,7 @@ VRA.SettingsPath = "VRoidAvatars/Settings.json"   -- written by the server (host
 VRA.FaceSettingsPath = "VRoidAvatars/Face.json"   -- written by the client
 
 VRA.DefaultSettings = {
-    Method = "Auto",              -- Auto | CacheTemplate | VisualTemplate
+    Method = "Auto",              -- Auto | Appearance (the only method since 1.8)
     HideGameEquipment = true,     -- hide BG3 armour meshes on avatars (their outfit comes from the avatar)
     GlobalAssignments = {},       -- [character uuid] = avatar id; applied in every save
     PartRules = {},               -- [avatar id][part id] = { Slot = "Breast", ShowWhen = "Equipped" }

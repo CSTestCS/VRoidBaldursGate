@@ -313,6 +313,7 @@ local function onLevelStart()
     VRA.Applied = {}
     Ext.Timer.WaitFor(1500, function()
         VRA.Log("VRoid Avatars " .. VRA.Version .. " running; applying avatars")
+        pcall(VRA.Apply.UndoAllLegacy)
         VRA.Apply.Repair(function(uuid) return S.GetAssignment(uuid) ~= nil end)
         local problems = S.ApplyAll(true)
         if #problems > 0 then

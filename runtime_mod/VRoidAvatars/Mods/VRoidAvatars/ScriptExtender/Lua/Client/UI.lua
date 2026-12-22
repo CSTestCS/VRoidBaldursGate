@@ -50,15 +50,7 @@ function UI.BuildCharacters(tab)
         allSaves.OnChange = send
     end
     tab:AddSeparator()
-    local m = tab:AddText("Visual swap method")
-    local methods = { "Auto", "CacheTemplate", "VisualTemplate" }
-    local mc = tab:AddCombo("##method")
-    mc.Options = methods
-    mc.SelectedIndex = (indexOf(methods, UI.ServerState.Settings.Method or "Auto") or 1) - 1
-    mc.OnChange = function() request({ Action = "SetSetting", Key = "Method", Value = methods[mc.SelectedIndex + 1] }) end
-    local hide = tab:AddCheckbox("Hide BG3 armour meshes on avatars", UI.ServerState.Settings.HideGameEquipment ~= false)
-    hide.OnChange = function() request({ Action = "SetSetting", Key = "HideGameEquipment", Value = hide.Checked }) end
-    m.IDContext = "methodlabel"
+    tab:AddText("The character stays as it is; it is only hidden while its avatar is shown in its place.")
 end
 
 UI.SelectedAvatar = nil

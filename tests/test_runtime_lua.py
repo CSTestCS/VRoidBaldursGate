@@ -28,8 +28,12 @@ AVATAR = {
         {"Id": "Tops", "Label": "Tops", "DefaultSlot": "Breast", "DefaultShowWhen": "Equipped"},
         {"Id": "Shoes", "Label": "Shoes", "DefaultSlot": "Boots", "DefaultShowWhen": "Equipped"},
     ],
-    "Combos": {str(m): {"CharacterVisual": "cv-%d" % m, "Template": "tp-%d" % m} for m in range(4)},
+    "Combos": {str(m): {"Appearance": ["ap-base"] + (["ap-tops"] if m & 1 else []) + (["ap-shoes"] if m & 2 else [])}
+               for m in range(4)},
     "Visuals": ["vis-avatar"],
+    "Appearance": ["ap-base", "ap-shoes", "ap-tops"],
+    "Slots": ["Beard", "Hair", "Head"],
+    "Legacy": ["cv-%d" % m for m in range(4)] + ["tp-%d" % m for m in range(4)],
     "EquipmentRace": None,
     "Expressions": {
         "aa": [{"Shape": "Fcl_MTH_A", "Weight": 1}], "ih": [{"Shape": "Fcl_MTH_I", "Weight": 1}],
@@ -40,6 +44,10 @@ AVATAR = {
         "relaxed": [{"Shape": "Fcl_ALL_Fun", "Weight": 1}], "blink": [{"Shape": "Fcl_EYE_Close", "Weight": 1}],
     },
 }
+
+# character-creation appearance visuals: the character's own head and hair, the avatar's parts
+APPEARANCE_SLOTS = {"head": "Head", "hair": "Hair", "earring": "Piercing",
+                    "ap-base": "Head", "ap-tops": "Hair", "ap-shoes": "Beard"}
 
 CHAR = "S_Player_ShadowHeart_3ed74f06-3c60-42dc-83f6-f034cb47c679"
 CHAR_ID = "3ed74f06-3c60-42dc-83f6-f034cb47c679"
@@ -69,6 +77,7 @@ Ext.Entity = { Get = function(u) return py.entity(u) end,
 Ext.Template = { GetRootTemplate = function(id) return py.root_template(id) end,
                  GetLocalTemplate = function(id) return nil end }
 Ext.UI = { GetRoot = function() return py.ui_root() end }
+Ext.StaticData = { Get = function(id, kind) return py.static_data(id, kind) end }
 Ext.IMGUI = nil
 Osi = setmetatable({}, { __index = function(t, k) return function(...) return py.osi(k, ...) end end })
 Osi.DB_Players = { Get = function() return py.db_players() end }
@@ -98,7 +107,7 @@ class Env:
         self.weights = {}
         self.ui_text = None
         self.server_entity = None
-        self.method_works = {"CacheTemplate": True, "VisualTemplate": True}
+        self.method_works = {"Appearance": True}
         self.cache_mode = "private"
         self.message_boxes = []
         self.db_avatars = [OTHER_ID]
@@ -162,6 +171,10 @@ class Env:
 
             def ui_root(_):
                 return env.ui_root(lua)
+
+            def static_data(_, id_, kind):
+                slot = APPEARANCE_SLOTS.get(id_)
+                return lua.table_from({"SlotName": slot}) if slot and kind == "CharacterCreationAppearanceVisual" else None
 
             def osi(_, name, *args):
                 if name == "OpenMessageBox":
@@ -270,8 +283,11 @@ class Env:
             if uid in self.avatar_tags:
                 ent.Avatar = lua.table_from({})
 
+            ent.CharacterCreationAppearance = lua.eval(
+                "{ Visuals = {'head','hair','earring'}, Elements = {}, SkinColor = 'skin-1' }")
+
             def create_component(self_, name, ent=ent):
-                ent[name] = lua.eval("{ Visual = { Visuals = {'head','hair'}, Elements = {} } }")
+                ent[name] = lua.eval("{ Visual = { Visuals = {}, Elements = {} } }")
 
             def remove_component(self_, name, ent=ent):
                 ent[name] = None
@@ -286,6 +302,12 @@ class Env:
         self.ensure_entities(lua)
         return self.entities.get(uuid[-36:])
 
+    def override(self, uid=CHAR_ID):
+        e = self.entities[uid]
+        if e.AppearanceOverride is None:
+            return None
+        return list(self.from_lua(e.AppearanceOverride.Visual.Visuals) or [])
+
     @property
     def template(self):
         return self.server_entity.ServerCharacter.Template
@@ -294,9 +316,7 @@ class Env:
         if self.server_entity is None:
             return False
         e = self.entities[uid]
-        if e.ServerCharacter.Template.CharacterVisualResourceID.startswith("cv-") and self.method_works["CacheTemplate"]:
-            return True
-        if str(e.GameObjectVisual.RootTemplateId).startswith("tp-") and self.method_works["VisualTemplate"]:
+        if e.AppearanceOverride is not None and "ap-base" in self.override(uid) and self.method_works["Appearance"]:
             return True
         return False
 
@@ -412,34 +432,42 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.env.root.CharacterVisualResourceID, "orig-cv")
         self.assertFalse(self.env.visible_prefix(OTHER_ID))
 
+    def assert_char_untouched(self, uid=CHAR_ID):
+        e = self.env.entities[uid]
+        self.assertEqual(e.GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assertEqual(e.ServerCharacter.Template.CharacterVisualResourceID, "orig-cv")
+        self.assertEqual(e.ServerCharacter.Template.EquipmentRace, "orig-race")
+
     def test_assign_and_verify(self):
         self.assign()
         st = self.state()[CHAR_ID]
-        self.assertEqual(st["Method"], "VisualTemplate")
+        self.assertEqual(st["Method"], "Appearance")
         self.assertTrue(st["Verified"])
-        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "tp-0")
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")
+        self.assert_char_untouched()          # template and visual template never change
+        # the avatar replaces her head and hair slots; her other appearance pieces and colours stay
+        self.assertEqual(self.env.override(), ["earring", "ap-base"])
+        self.assertEqual(self.env.server_entity.AppearanceOverride.Visual.SkinColor, "skin-1")
         self.assertIn('"' + CHAR_ID + '": "Test_1234"', self.env.saved["VRoidAvatars/Settings.json"])
         self.assert_other_untouched()
 
-    def test_fallback_to_private_template(self):
-        self.env.method_works["VisualTemplate"] = False
-        self.assign(wait=15)
-        st = self.state()[CHAR_ID]
-        self.assertEqual(st["Method"], "CacheTemplate")
-        self.assertTrue(st["Verified"])
-        self.assertEqual(self.env.template.Id, "private-" + CHAR_ID)
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-0")
-        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")  # reverted
-        self.assert_other_untouched()
+    def test_older_version_changes_are_undone(self):
+        # what 1.7 and older did: swapped the character's visual template (recorded in the save)
+        self.env.ensure_entities(self.env.server)
+        self.env.server.globals().Ext.Vars.GetModVariables().Originals = self.env.to_lua(
+            self.env.server, {CHAR_ID: {"RootTemplateId": "root-hum-f", "LastMethod": "VisualTemplate"}})
+        self.env.server_entity.GameObjectVisual.RootTemplateId = "tp-0"
+        self.assign()
+        self.assert_char_untouched()
+        self.assertEqual(self.state()[CHAR_ID]["Method"], "Appearance")
+        self.assertTrue(any("own template" in l for l in self.env.logs))
 
     def test_shared_template_is_never_edited(self):
         self.env.cache_mode = "shared"
-        self.env.method_works["VisualTemplate"] = False
-        self.assign(wait=15)
+        self.assign()
         self.assertEqual(self.env.shared.CharacterVisualResourceID, "orig-cv")
         self.assertEqual(self.env.shared.EquipmentRace, "orig-race")
-        self.assertTrue(any("shared with 2 characters" in l for l in self.env.logs))
+        self.assertEqual(self.env.template.Id, "shared-cache")   # no template copy made either
+        self.assertTrue(self.state()[CHAR_ID]["Verified"])
         self.assert_other_untouched()
 
     def test_repair_after_shared_template_was_changed(self):
@@ -464,9 +492,10 @@ class RuntimeTests(unittest.TestCase):
         for fn in self.env.osiris["server"]["LevelGameplayStarted"]:
             fn("level", 0)
         self.env.run(6)
-        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "tp-0")
+        self.assertIn("ap-base", self.env.override(OTHER_ID))
+        self.assert_char_untouched(OTHER_ID)
         # Shadowheart (an origin) keeps her own look
-        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assert_char_untouched()
         self.assertIsNone(self.env.server_entity.AppearanceOverride)
         self.assertEqual(list(self.state().keys()), [OTHER_ID])
 
@@ -486,8 +515,8 @@ class RuntimeTests(unittest.TestCase):
         self.env.avatar_tags = {CHAR_ID, OTHER_ID}   # both main characters (e.g. multiplayer)
         self.assign_to_tav()
         self.start_level()
-        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "tp-0")
-        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assertIn("ap-base", self.env.override(OTHER_ID))
+        self.assertIsNone(self.env.server_entity.AppearanceOverride)
         self.assertEqual(self.env.message_boxes, [])
         log = self.env.saved.get("VRoidAvatars/ServerLog.txt", "")
         self.assertIn("main character, origin Generic = your own character", log)
@@ -499,7 +528,7 @@ class RuntimeTests(unittest.TestCase):
         self.env.avatar_tags = set()                 # OTHER is a hireling: Generic, not a main character
         self.assign_to_tav()
         self.start_level()
-        self.assertEqual(self.env.entities[OTHER_ID].GameObjectVisual.RootTemplateId, "root-hum-f")
+        self.assertIsNone(self.env.entities[OTHER_ID].AppearanceOverride)
         # the player is told on screen, and the log explains it
         self.assertEqual(len(self.env.message_boxes), 1, self.env.message_boxes)
         self.assertIn("could not be identified", self.env.message_boxes[0])
@@ -516,15 +545,15 @@ class RuntimeTests(unittest.TestCase):
 
     def test_equipment_changes_parts(self):
         self.assign()
-        gov = self.env.server_entity.GameObjectVisual
         self.env.equipped["Breast"] = True
         self.env.fire_osiris("Equipped", "item", CHAR)
         self.env.run(4)
-        self.assertEqual(gov.RootTemplateId, "tp-1")
+        self.assertEqual(self.env.override(), ["earring", "ap-base", "ap-tops"])
         self.env.equipped["Boots"] = True
         self.env.fire_osiris("Equipped", "item", CHAR)
         self.env.run(4)
-        self.assertEqual(gov.RootTemplateId, "tp-3")
+        self.assertEqual(self.env.override(), ["earring", "ap-base", "ap-tops", "ap-shoes"])
+        self.assert_char_untouched()
         self.assert_other_untouched()
 
     def flags(self, visual):
@@ -547,23 +576,21 @@ class RuntimeTests(unittest.TestCase):
         req = {"Action": "Assign", "Uuid": CHAR, "AllSaves": False}
         self.env.channels["server"]["Request"](self.env.to_lua(self.env.server, req), 1)
         self.env.run(1)
-        self.assertEqual(self.env.server_entity.GameObjectVisual.RootTemplateId, "root-hum-f")
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")
+        self.assert_char_untouched()
         self.assertIsNone(self.env.server_entity.AppearanceOverride)
 
     def test_revert_after_reload(self):
         # originals must survive a save/load, where in-memory state is lost
-        self.env.method_works["VisualTemplate"] = False
-        self.assign(wait=15)
+        self.assign()
         for fn in self.env.osiris["server"]["LevelGameplayStarted"]:
             fn("level", 0)
         self.env.run(3)
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "cv-0")
+        self.assertEqual(self.env.override(), ["earring", "ap-base"])
         req = {"Action": "Assign", "Uuid": CHAR, "AllSaves": False}
         self.env.channels["server"]["Request"](self.env.to_lua(self.env.server, req), 1)
         self.env.run(1)
-        self.assertEqual(self.env.template.CharacterVisualResourceID, "orig-cv")
-        self.assertEqual(self.env.template.EquipmentRace, "orig-race")
+        self.assertIsNone(self.env.server_entity.AppearanceOverride)
+        self.assert_char_untouched()
 
     def test_lip_sync_from_subtitles(self):
         self.assign()

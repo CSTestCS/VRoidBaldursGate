@@ -70,7 +70,7 @@ local SHOW_MESH = 0x1000
 V.Hidden = V.Hidden or {}
 
 local function setShowMesh(visual, on)
-    return pcall(function()
+    local ok, err = pcall(function()
         local flags = visual.VisualFlags
         if type(flags) == "number" then
             visual.VisualFlags = on and (flags | SHOW_MESH) or (flags & ~SHOW_MESH)
@@ -84,6 +84,17 @@ local function setShowMesh(visual, on)
             if has ~= on then visual.VisualFlags = out end
         end
     end)
+    if not ok then V.LastHideError = tostring(err) end
+    return ok
+end
+
+local function flagText(visual)
+    local ok, t = pcall(function()
+        local f = visual.VisualFlags
+        if type(f) == "table" then return table.concat(f, "+") end
+        return tostring(f)
+    end)
+    return ok and t or "?"
 end
 
 local function resourceId(visual)
@@ -111,6 +122,14 @@ function V.HideOriginal(uuid, ours)
         end
     end
     visit(V.RootVisual(uuid), 0)
+    if not V.Reported then V.Reported = {} end
+    if not V.Reported[uuid] then
+        V.Reported[uuid] = true
+        local root = V.RootVisual(uuid)
+        VRA.Log("Hiding the character's own meshes on " .. uuid .. ": " .. count .. " visual(s) hidden"
+                .. (V.LastHideError and ("; error: " .. V.LastHideError) or "")
+                .. "; character visual flags now " .. (root and flagText(root) or "?"))
+    end
     return count
 end
 

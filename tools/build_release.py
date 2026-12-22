@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(ROOT, "app"))
 from vroid_bg3 import lspk  # noqa: E402
 
 MOD_UUID = "e8cc6df1-1331-4003-8155-d4c91f1290cc"
-VERSION = "1.7.0.0"
+VERSION = "1.8.0.0"
 
 
 def build_mod(dist):

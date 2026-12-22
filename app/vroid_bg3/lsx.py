@@ -129,6 +129,30 @@ def _indent(elem, level=0):
         elem.tail = pad
 
 
+def replace_entries(root, entries, region_id):
+    """An LSX file like `root` (a game file, or None) holding only `entries`."""
+    if root is None:
+        root = ET.Element("save")
+        ET.SubElement(root, "version", dict(LSX_VERSION))
+        reg = ET.SubElement(root, "region", {"id": region_id})
+        top = ET.SubElement(reg, "node", {"id": region_id})
+        ET.SubElement(top, "children")
+    else:
+        root = copy.deepcopy(root)
+    parent = None
+    for p in root.iter():
+        for c in list(p):
+            if c.tag == "node" and attr(c, "SlotName") is not None and attr(c, "VisualResource") is not None:
+                parent = parent if parent is not None else p
+                p.remove(c)
+    if parent is None:
+        parent = root.find(".//region/node/children")
+    for e in entries:
+        parent.append(e)
+    _indent(root)
+    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode").encode("utf-8")
+
+
 def make_node(node_id, attributes, kids=None):
     """attributes: list of (name, type, value)."""
     n = ET.Element("node", {"id": node_id})

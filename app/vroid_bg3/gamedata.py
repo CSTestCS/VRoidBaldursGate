@@ -296,6 +296,45 @@ class GameData:
                 json.dump({"Stamp": stamp, "Origins": result}, f, indent=1)
         return result
 
+    # ------------------------------------------------------------------ appearance
+    def appearance_visuals(self):
+        """The game's character-creation appearance visuals (the heads, hair, beards... a
+        character's look is assembled from): (parsed file of the first source, [nodes])."""
+        work = os.path.join(self.cache, "appearance")
+        expr = "*CharacterCreation/CharacterCreationAppearanceVisuals.ls*"
+        if not os.path.isdir(work):
+            for name in ORIGIN_PAKS:
+                pak = self._pak(name)
+                if pak:
+                    try:
+                        self.divine.extract(pak, os.path.join(work, name), expr)
+                    except Exception as e:  # a pack without the file is fine
+                        self.log("Note: %s: %s" % (name, str(e).splitlines()[0] if str(e) else e))
+        first, nodes = None, []
+        for base, _dirs, files in sorted(os.walk(work)):
+            for fn in sorted(files):
+                path = os.path.join(base, fn)
+                if fn.lower().endswith(".lsf"):
+                    lsx_path = path[:-4] + ".lsx"
+                    if not os.path.isfile(lsx_path):
+                        try:
+                            self.divine.convert_resource(path, lsx_path)
+                        except Exception:
+                            continue
+                    path = lsx_path
+                elif not fn.lower().endswith(".lsx") or os.path.isfile(path[:-4] + ".lsf"):
+                    continue
+                try:
+                    root = lsx.parse(path)
+                except ET.ParseError:
+                    continue
+                found = [n for n in root.iter("node") if lsx.attr(n, "SlotName") is not None
+                         and lsx.attr(n, "VisualResource") is not None]
+                if found and first is None:
+                    first = root
+                nodes += found
+        return first, nodes
+
     # ------------------------------------------------------------------ body type
     def body_type(self, key):
         """Everything needed for one body type (cached as body.json + body.glb)."""
@@ -306,7 +345,7 @@ class GameData:
         if os.path.isfile(info_path):
             with open(info_path, encoding="utf-8") as f:
                 info = json.load(f)
-            if os.path.isfile(info.get("Glb", "")):
+            if os.path.isfile(info.get("Glb", "")) and info.get("Version") == 2:
                 return info
         os.makedirs(out_dir, exist_ok=True)
         body_id = BODY_TYPES[key][1]
@@ -328,6 +367,7 @@ class GameData:
         head_glb = ""
         prefix = key + "_NKD_Head"
         heads = sorted(self.search_names("VisualBank", prefix))
+        head_visual = heads[0][1] if heads else ""
         if heads:
             head = self.resource(heads[0][1])
             try:
@@ -351,6 +391,7 @@ class GameData:
 
         cvs = self.ensure_index()["CharacterVisualsByBase"].get(body_id, [])
         info = {
+            "Version": 2, "HeadVisual": head_visual,
             "Key": key, "BodyVisual": body_id, "SourceFile": source, "Glb": glb, "HeadGlb": head_glb,
             "SkeletonResource": lsx.attr(body, "SkeletonResource") or "",
             "Materials": materials, "HairMaterial": hair_material,

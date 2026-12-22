@@ -1,30 +1,19 @@
--- Server side: swapping ONE character's visual for an avatar combination.
+-- Server side: putting an avatar on ONE character without changing the character.
 --
--- Everything here must only ever change the character it was asked to change.
--- Characters share root templates (every human female NPC can use the same one),
--- so templates are never edited unless the character provably has its own copy.
---
--- Two methods are implemented. "Auto" tries them in order and asks the client to
--- confirm that the avatar meshes really appeared before settling.
---   VisualTemplate: switches the character's own GameObjectVisual.RootTemplateId
---                   (a per-entity component) to the avatar's visual-only root
---                   template and replicates it.
---   CacheTemplate : gives the character a private copy of its template
---                   (ServerCharacter:CreateCacheTemplate, SE v32+) and points its
---                   CharacterVisualResourceID at the avatar's character visual.
---                   CreateCacheTemplate only makes a NEW copy for root templates;
---                   for global/local/cache templates it returns a copy that other
---                   characters can share, so the method refuses unless this
---                   character is the template's only user.
--- In both cases an AppearanceOverride with no visuals drops character-creation
--- heads, hair, beards and so on from this character only.
+-- The avatar pack defines its parts as character-creation appearance visuals (like
+-- heads and hairstyles), each with a skeleton of its own that the engine drives from
+-- the character's animated rig. Applying an avatar only edits the character's
+-- AppearanceOverride list of such visuals (starting from its own look); the client
+-- hides the character's remaining meshes. The character's template, visual template
+-- and rig are never touched. Versions before 1.8 swapped templates; undoLegacy puts
+-- those back from the values recorded at the time.
 --
 -- Original values are kept in a mod variable (stored in the save file), so an
 -- avatar can be removed again after reloading.
 
 VRA.Apply = VRA.Apply or {}
 VRA.Applied = VRA.Applied or {} -- [uuid] = { Avatar, Mask, Method, MethodIndex, Token, Verified }
-VRA.MethodOrder = { "VisualTemplate", "CacheTemplate" }
+VRA.MethodOrder = { "Appearance" }
 
 local NULL_GUID = "00000000-0000-0000-0000-000000000000"
 
@@ -74,6 +63,7 @@ end
 function VRA.Apply.AvatarIds()
     local ids = {}
     for _, avatar in pairs(VRA.Avatars) do
+        for _, id in ipairs(avatar.Legacy or {}) do ids[id] = true end  -- ids older versions used
         for _, combo in pairs(avatar.Combos or {}) do
             if combo.CharacterVisual then ids[combo.CharacterVisual] = true end
             if combo.Template then ids[combo.Template] = true end
@@ -165,71 +155,127 @@ local function privateTemplate(e)
     return tmpl
 end
 
+-- Undo what versions before 1.8 changed on a character (its template or visual
+-- template), using the values recorded at the time. Returns true if anything changed.
+local function undoLegacy(e, uuid)
+    local all = originals()
+    local o = all[uuid]
+    if o == nil then return false end
+    local changed = false
+    pcall(function()
+        local gov = e.GameObjectVisual
+        if o.RootTemplateId and gov and tostring(gov.RootTemplateId) ~= tostring(o.RootTemplateId) then
+            gov.RootTemplateId = o.RootTemplateId
+            changed = true
+        end
+    end)
+    pcall(function()
+        local tmpl = templateOf(e)
+        if o.TemplateId and tmpl and tmpl.Id == o.TemplateId and isCacheType(tmpl)
+                and VRA.Apply.TemplateUsers(tmpl.Id) == 1 then
+            if o.CharacterVisualResourceID and tmpl.CharacterVisualResourceID ~= o.CharacterVisualResourceID then
+                tmpl.CharacterVisualResourceID = o.CharacterVisualResourceID
+                changed = true
+            end
+            if o.EquipmentRace then tmpl.EquipmentRace = o.EquipmentRace end
+        end
+    end)
+    if o.RootTemplateId or o.TemplateId then
+        o.RootTemplateId, o.TemplateId, o.CharacterVisualResourceID, o.EquipmentRace = nil, nil, nil, nil
+        all[uuid] = o
+        storeOriginals(all)
+    end
+    if changed then VRA.Log("Restored " .. uuid .. "'s own template (changed by an older version of this mod)") end
+    return changed
+end
+VRA.Apply.UndoLegacy = function(uuid)
+    local e = Ext.Entity.Get(uuid)
+    return e ~= nil and undoLegacy(e, uuid)
+end
+
+-- Every character an older version changed, put back (called at level start).
+function VRA.Apply.UndoAllLegacy()
+    for uuid, o in pairs(originals()) do
+        if o.RootTemplateId or o.TemplateId then
+            local e = Ext.Entity.Get(uuid)
+            if e and undoLegacy(e, uuid) then replicateVisual(e) end
+        end
+    end
+end
+
+local function slotOf(appearanceId)
+    local ok, res = pcall(Ext.StaticData.Get, appearanceId, "CharacterCreationAppearanceVisual")
+    if ok and res then
+        local ok2, slot = pcall(function() return tostring(res.SlotName) end)
+        if ok2 then return slot end
+    end
+    return nil
+end
+
+local function copyList(list)
+    local out = {}
+    for i, g in ipairs(list or {}) do out[i] = tostring(g) end
+    return out
+end
+
+local APPEARANCE_FIELDS = { "Visuals", "Elements", "AdditionalChoices", "SkinColor", "EyeColor",
+                            "SecondEyeColor", "HairColor", "AccessorySet" }
+
 local methods = {}
 
-methods.VisualTemplate = {
-    Apply = function(e, uuid, combo, _avatar)
-        if not combo.Template then error("avatar has no visual template for this combination") end
-        local gov = e.GameObjectVisual
-        if gov == nil then error("character has no GameObjectVisual") end
-        if not isAvatarId(gov.RootTemplateId) then setOriginal(uuid, "RootTemplateId", gov.RootTemplateId) end
-        gov.RootTemplateId = combo.Template
-        setAppearanceOverride(e, uuid)
-        replicateVisual(e)
-    end,
-    Revert = function(e, uuid)
-        local o = getOriginal(uuid)
-        local gov = e.GameObjectVisual
-        if gov and isAvatarId(gov.RootTemplateId) then
-            if o.RootTemplateId then
-                gov.RootTemplateId = o.RootTemplateId
-            else
-                local t = templateOf(e)
-                if t then gov.RootTemplateId = (t.TemplateName ~= nil and t.TemplateName ~= "") and t.TemplateName or t.Id end
+-- The only method: the avatar is added to the character's look the way a
+-- character-creation head or hairstyle is (each part in its own appearance slot,
+-- replacing the character's own head and hair in those slots). The character's
+-- template, visual and rig are not changed; the client hides its remaining meshes.
+methods.Appearance = {
+    Apply = function(e, uuid, combo, avatar)
+        local ids = combo.Appearance
+        if ids == nil or #ids == 0 then
+            error("this avatar pack was made by an older version of the avatar maker: build it again")
+        end
+        for _, id in ipairs(ids) do
+            if slotOf(id) == nil then
+                VRA.Warn("The game did not load the avatar's appearance entry " .. id
+                         .. " (CharacterCreationAppearanceVisual); trying anyway")
             end
         end
-    end,
-}
-
-methods.CacheTemplate = {
-    Apply = function(e, uuid, combo, avatar)
-        if not combo.CharacterVisual then error("avatar has no character visual for this combination") end
-        local tmpl = privateTemplate(e)
+        local cca = e.CharacterCreationAppearance
+        if e.AppearanceOverride == nil then
+            setOriginal(uuid, "HadAppearanceOverride", false)
+            e:CreateComponent("AppearanceOverride")
+            for _, f in ipairs(APPEARANCE_FIELDS) do  -- start from the character's own look
+                pcall(function() e.AppearanceOverride.Visual[f] = cca[f] end)
+            end
+        elseif getOriginal(uuid).HadAppearanceOverride == nil then
+            setOriginal(uuid, "HadAppearanceOverride", true)
+            setOriginal(uuid, "OverrideVisuals", copyList(e.AppearanceOverride.Visual.Visuals))
+        end
         local o = getOriginal(uuid)
-        if o.TemplateId ~= nil and o.TemplateId ~= tmpl.Id then
-            -- the character got a different template since last time; start over
-            local all = originals(); all[uuid].TemplateId = nil; all[uuid].CharacterVisualResourceID = nil
-            all[uuid].EquipmentRace = nil; storeOriginals(all)
+        local own = (o.HadAppearanceOverride and o.OverrideVisuals) or (cca and copyList(cca.Visuals)) or {}
+        local slots, ours = {}, {}
+        for _, x in ipairs(avatar.Slots or {}) do slots[x] = true end
+        for _, x in ipairs(avatar.Appearance or {}) do ours[x] = true end
+        local list = {}
+        for _, g in ipairs(own) do
+            local slot = slotOf(g)
+            if not ours[g] and not (slot and slots[slot]) then list[#list + 1] = g end
         end
-        setOriginal(uuid, "TemplateId", tmpl.Id)
-        if not isAvatarId(tmpl.CharacterVisualResourceID) then
-            setOriginal(uuid, "CharacterVisualResourceID", tmpl.CharacterVisualResourceID)
-        end
-        tmpl.CharacterVisualResourceID = combo.CharacterVisual
-        if VRA.Settings.HideGameEquipment then
-            setOriginal(uuid, "EquipmentRace", tostring(tmpl.EquipmentRace))
-            tmpl.EquipmentRace = avatar.EquipmentRace or NULL_GUID
-        end
-        setAppearanceOverride(e, uuid)
+        for _, id in ipairs(ids) do list[#list + 1] = id end
+        e.AppearanceOverride.Visual.Visuals = list
         replicateVisual(e)
     end,
     Revert = function(e, uuid)
         local o = getOriginal(uuid)
-        local tmpl = templateOf(e)
-        if tmpl == nil or o.TemplateId == nil or tmpl.Id ~= o.TemplateId then return end
-        if not isCacheType(tmpl) or VRA.Apply.TemplateUsers(tmpl.Id) ~= 1 then return end
-        if o.CharacterVisualResourceID then tmpl.CharacterVisualResourceID = o.CharacterVisualResourceID end
-        if o.EquipmentRace then tmpl.EquipmentRace = o.EquipmentRace end
+        if o.HadAppearanceOverride == false then
+            pcall(function() e:RemoveComponent("AppearanceOverride") end)
+        elseif o.OverrideVisuals and e.AppearanceOverride then
+            e.AppearanceOverride.Visual.Visuals = o.OverrideVisuals
+        end
     end,
 }
 
 local function revertOverride(e, uuid)
-    local o = getOriginal(uuid)
-    if o.HadAppearanceOverride == false then
-        pcall(function() e:RemoveComponent("AppearanceOverride") end)
-    elseif o.OverrideVisuals and e.AppearanceOverride then
-        e.AppearanceOverride.Visual.Visuals = o.OverrideVisuals
-    end
+    methods.Appearance.Revert(e, uuid)
 end
 
 -- Equipment state of a character, keyed by Osiris slot name.
@@ -245,7 +291,7 @@ end
 function VRA.Apply.MethodsToTry(state)
     local m = VRA.Settings.Method
     if m ~= nil and m ~= "Auto" and methods[m] then return { m } end
-    if state and state.Method then
+    if state and state.Method and methods[state.Method] then
         -- keep the method that already worked first
         local list = { state.Method }
         for _, x in ipairs(VRA.MethodOrder) do if x ~= state.Method then list[#list + 1] = x end end
@@ -268,7 +314,8 @@ function VRA.Apply.Character(uuid, avatarId, methodIndex)
         VRA.Apply.Revert(uuid)
         state = nil
     end
-    state = state or { Avatar = avatarId, Method = getOriginal(uuid).LastMethod or nil }
+    local last = getOriginal(uuid).LastMethod
+    state = state or { Avatar = avatarId, Method = methods[last or ""] and last or nil }
     VRA.Applied[uuid] = state
 
     local rules = VRA.GetPartRules(avatarId)
@@ -282,6 +329,7 @@ function VRA.Apply.Character(uuid, avatarId, methodIndex)
     local method = order[idx]
     if method == nil then return false, "every visual swap method failed" end
 
+    pcall(undoLegacy, getEntity(uuid), uuid)
     local ok, err = pcall(function() methods[method].Apply(getEntity(uuid), uuid, combo, avatar) end)
     if not ok then
         VRA.Warn("Method " .. method .. " not used on " .. uuid .. ": " .. tostring(err))
@@ -302,7 +350,7 @@ function VRA.Apply.Character(uuid, avatarId, methodIndex)
 end
 
 local function revertEntity(e, uuid)
-    for _, m in pairs(methods) do pcall(m.Revert, e, uuid) end
+    pcall(undoLegacy, e, uuid)
     revertOverride(e, uuid)
     replicateVisual(e)
 end
@@ -356,6 +404,12 @@ function VRA.Apply.Repair(wanted)
                     if race then t.EquipmentRace = race end
                 end
                 revertEntity(e, uuid)
+                if badVisual and t and ids[tostring(e.GameObjectVisual.RootTemplateId)] then
+                    -- nothing recorded: back to the character's own template
+                    e.GameObjectVisual.RootTemplateId = (t.TemplateName ~= nil and t.TemplateName ~= "")
+                        and t.TemplateName or t.Id
+                    replicateVisual(e)
+                end
             end)
             VRA.Applied[uuid] = nil
             forgetOriginals(uuid)

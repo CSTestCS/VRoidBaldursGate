@@ -18,8 +18,9 @@ from . import vrm as vrmlib
 
 # Raised when packs must be built again (2: skeleton named as the game expects;
 # 3: the game's skeleton resource, so animations play; 4: the game rig stays, the
-# avatar's own rig follows it).
-PACK_GENERATION = 4
+# avatar's own rig follows it; 5: the character is never changed, the avatar is
+# attached like a character-creation head).
+PACK_GENERATION = 5
 
 
 def bank_path(folder, avatar_id):
@@ -32,8 +33,12 @@ def bank_path(folder, avatar_id):
 # Avatar packs declare no dependency on the VRoid Avatars mod: the game switched a
 # pack that did off again, while keeping the mod itself (the pack only holds
 # resources; the mod finds it through the load order).
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (7 << 47)))
-MAX_OPTIONAL_PARTS = 6
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (8 << 47)))
+MAX_OPTIONAL_PARTS = 5
+NULL_GUID = "00000000-0000-0000-0000-000000000000"
+# Character-creation slots the avatar's parts are attached in: the body in the head's
+# slot (it replaces the character's own head), its outfit parts in the others.
+APPEARANCE_SLOTS = ("Head", "Hair", "Beard", "Piercing", "Horns", "Tail", "Private Parts")
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
 
@@ -410,11 +415,11 @@ class Builder:
             doc.add("MaterialBank", node)
             mat_ids[p.mesh_name] = mid
 
-        # Two rigs at once. The character keeps the game body's rig (its skeleton resource,
-        # which the game's animations are tied to) as an invisible base visual, so it
-        # animates exactly as before. The avatar is attached on top with a skeleton of its
-        # own (its own bone lengths: game bone names and rest rotations, the avatar's joint
-        # positions) that the engine drives from the base rig (NeedsSkeletonRemap).
+        # The character itself is never changed: the avatar is added to it the way the
+        # game adds a character-creation head or hairstyle (a visual with a skeleton of its
+        # own that follows the character's animated rig), and the character's own meshes are
+        # hidden in game. The avatar's skeleton has the game's bone names and rest rotations
+        # and the avatar's own joint positions, so it keeps its own proportions.
         game_skeleton = body_info["SkeletonResource"]
         skeleton_id = game_skeleton
         donor_skel = gd.resource(game_skeleton) if game_skeleton else None
@@ -432,34 +437,44 @@ class Builder:
         else:
             self.log("Game skeleton definition not found; the avatar uses the game's bone lengths")
 
-        rig = lsx.clone(body_visual)  # the game body visual without its meshes
-        rig_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.id + "/rig"))
-        lsx.set_attr(rig, "ID", rig_id)
-        lsx.set_attr(rig, "Name", self.prefix + "_Rig", "LSString")
-        lsx.remove_children(rig, "Objects")
-        doc.add("VisualBank", rig)
+        optional = [g for g in groups if g != "Base"]
+        head_visual = gd.resource(body_info.get("HeadVisual") or "")
+        ccav_root, ccavs = gd.appearance_visuals()
+        donor_ccav = next((n for n in ccavs if lsx.attr(n, "VisualResource") == body_info.get("HeadVisual")), None) \
+            or next((n for n in ccavs if lsx.attr(n, "SlotName") == "Head"), None)
+        game_slots = {lsx.attr(n, "SlotName") for n in ccavs} or set(APPEARANCE_SLOTS)
+        base_slot = lsx.attr(donor_ccav, "SlotName") if donor_ccav is not None else "Head"
+        part_slots = [x for x in APPEARANCE_SLOTS if x in game_slots and x != base_slot]
+        if len(optional) > len(part_slots):
+            raise BuildError("At most %d outfit parts can follow gear slots with this game version (%d were chosen)."
+                             % (len(part_slots), len(optional)))
+        slot_of = {"Base": base_slot}
+        slot_of.update({gid: part_slots[i] for i, gid in enumerate(optional)})
 
         visual_ids = {}
         donor_objects = lsx.children(body_visual, "Objects")
+        tmpl = lsx.attr(body_visual, "Template") or ""
+        suffix = tmpl[tmpl.find(".", tmpl.rfind("/") + 1):] if "." in tmpl else ".Dummy_Root.0"
         for gid, mdl in models.items():
-            v = lsx.clone(body_visual)
+            # a copy of the game's head visual: attached the way heads are
+            v = lsx.clone(head_visual if head_visual is not None else body_visual)
             vid = str(uuid.uuid5(uuid.NAMESPACE_URL, self.id + "/visual/" + gid))
             visual_ids[gid] = vid
             lsx.set_attr(v, "ID", vid)
             lsx.set_attr(v, "Name", mdl["model"], "LSString")
             lsx.set_attr(v, "SourceFile", mdl["path"], "LSWString")
-            tmpl = lsx.attr(body_visual, "Template") or ""
-            suffix = tmpl[tmpl.find(".", tmpl.rfind("/") + 1):] if "." in tmpl else ".Dummy_Root.0"
             lsx.set_attr(v, "Template", mdl["path"][:-4] + suffix)
             lsx.set_attr(v, "SkeletonResource", skeleton_id)
-            lsx.set_attr(v, "Slot", "VRoid_" + gid)
+            lsx.set_attr(v, "Slot", slot_of[gid])
+            lsx.set_attr(v, "AttachBone", "")
             lsx.set_attr(v, "NeedsSkeletonRemap", "True" if skeleton_id != game_skeleton else "False", "bool")
             lo, hi = mdl["bounds"]
             lsx.set_attr(v, "BoundsMin", fvec3(lo), "fvec3")
             lsx.set_attr(v, "BoundsMax", fvec3(hi), "fvec3")
+            proto = (lsx.children(v, "Objects") or donor_objects or [None])[0]
             lsx.remove_children(v, "Objects")
             for i, mesh_name in enumerate(mdl["meshes"]):
-                obj = lsx.clone(donor_objects[0]) if donor_objects else lsx.make_node("Objects", [
+                obj = lsx.clone(proto) if proto is not None else lsx.make_node("Objects", [
                     ("LOD", "uint8", "0"), ("MaterialID", "FixedString", ""), ("ObjectID", "FixedString", "")])
                 lsx.set_attr(obj, "ObjectID", "%s.%s.%d" % (mdl["model"], mesh_name, i))
                 lsx.set_attr(obj, "MaterialID", mat_ids[mesh_name])
@@ -467,50 +482,41 @@ class Builder:
                 lsx.ensure_children(v).append(obj)
             doc.add("VisualBank", v)
 
-        optional = [g for g in groups if g != "Base"]
-        donor_cv = gd.donor_character_visual(body_info)
+        # character-creation appearance entries pointing at the avatar's visuals
+        appearance = {}
+        entries = []
+        for gid in ["Base"] + optional:
+            aid = str(uuid.uuid5(uuid.NAMESPACE_URL, self.id + "/appearance/" + gid))
+            appearance[gid] = aid
+            node = lsx.clone(donor_ccav) if donor_ccav is not None else lsx.make_node(
+                "CharacterCreationAppearanceVisual", [
+                    ("BodyShape", "uint8", "0"), ("BodyType", "uint8", "0"),
+                    ("DisplayName", "TranslatedString", ""), ("RaceUUID", "guid", NULL_GUID),
+                    ("SlotName", "FixedString", ""), ("UUID", "guid", ""), ("VisualResource", "guid", "")])
+            lsx.set_attr(node, "UUID", aid, "guid")
+            lsx.set_attr(node, "VisualResource", visual_ids[gid], "guid")
+            lsx.set_attr(node, "SlotName", slot_of[gid])
+            for a in ("RaceUUID", "HeadAppearanceUUID"):  # never offered in character creation
+                if lsx.attr(node, a) is not None:
+                    lsx.set_attr(node, a, NULL_GUID, "guid")
+            lsx.set_attr(node, "BodyType", "1" if "_F" in self.o["body_type"] else "0", "uint8")
+            lsx.set_attr(node, "BodyShape", "1" if self.o["body_type"].endswith("S") else "0", "uint8")
+            entries.append(node)
+        cc_dir = os.path.join(self.stage, "pak", "Public", self.folder, "CharacterCreation")
+        os.makedirs(cc_dir, exist_ok=True)
+        with open(os.path.join(cc_dir, "CharacterCreationAppearanceVisuals.lsx"), "wb") as f:
+            f.write(lsx.replace_entries(ccav_root, entries, "CharacterCreationAppearanceVisuals"))
+
         combos = {}
-        templates = lsx.Document()
         for mask in range(1 << len(optional)):
-            cv = lsx.clone(donor_cv) if donor_cv is not None else lsx.make_node("Resource", [
-                ("BaseVisual", "FixedString", ""), ("ID", "FixedString", ""), ("Name", "LSString", "")])
-            cid = str(uuid.uuid5(uuid.NAMESPACE_URL, "%s/cv/%d" % (self.id, mask)))
-            lsx.set_attr(cv, "ID", cid)
-            lsx.set_attr(cv, "Name", "%s_Combo%d" % (self.prefix, mask), "LSString")
-            lsx.set_attr(cv, "BaseVisual", rig_id)
-            slot_proto = (lsx.children(cv, "Slots") or [None])[0]
-            for kid in ("Slots", "MaterialOverrides", "RealMaterialOverrides", "MaterialParameters"):
-                lsx.remove_children(cv, kid)
-            for bit, gid in [(-1, "Base")] + list(enumerate(optional)):
-                if bit < 0 or mask & (1 << bit):
-                    slot = lsx.clone(slot_proto) if slot_proto is not None else lsx.make_node("Slots", [
-                        ("Bone", "FixedString", ""), ("Slot", "FixedString", ""), ("VisualResource", "FixedString", "")])
-                    lsx.set_attr(slot, "Bone", "")
-                    lsx.set_attr(slot, "Slot", "VRoid_" + gid)
-                    lsx.set_attr(slot, "VisualResource", visual_ids[gid])
-                    lsx.ensure_children(cv).append(slot)
-            doc.add("CharacterVisualBank", cv)
-            tid = str(uuid.uuid5(uuid.NAMESPACE_URL, "%s/template/%d" % (self.id, mask)))
-            templates.add("Templates", lsx.make_node("GameObjects", [
-                ("CharacterVisualResourceID", "FixedString", cid),
-                ("LevelName", "FixedString", ""),
-                ("MapKey", "FixedString", tid),
-                ("Name", "LSString", "%s_Combo%d" % (self.prefix, mask)),
-                ("Type", "FixedString", "character"),
-                ("VisualTemplate", "FixedString", ""),
-            ]))
-            combos[str(mask)] = {"CharacterVisual": cid, "Template": tid}
+            shown = ["Base"] + [gid for bit, gid in enumerate(optional) if mask & (1 << bit)]
+            combos[str(mask)] = {"Appearance": [appearance[g] for g in shown]}
 
         content = os.path.join(self.stage, "pak", *bank_path(self.folder, self.id).split("/")[:-1])
         os.makedirs(content, exist_ok=True)
         lsx_path = os.path.join(self.stage, "merged.lsx")
         doc.write(lsx_path)
         self.divine.convert_resource(lsx_path, os.path.join(content, "_merged.lsf"))
-        rt_dir = os.path.join(self.stage, "pak", "Public", self.folder, "RootTemplates")
-        os.makedirs(rt_dir, exist_ok=True)
-        rt_lsx = os.path.join(self.stage, "templates.lsx")
-        templates.write(rt_lsx)
-        self.divine.convert_resource(rt_lsx, os.path.join(rt_dir, "_merged.lsf"))
 
         return {
             "Format": 1, "Generation": PACK_GENERATION, "Id": self.id, "Name": self.o.get("name") or info.title,
@@ -523,6 +529,11 @@ class Builder:
                               for gid in optional],
             "Combos": combos,
             "Visuals": sorted(visual_ids.values()),
+            "Appearance": sorted(appearance.values()),
+            # ids older versions of this pack used, so the mod can undo what they changed
+            "Legacy": [str(uuid.uuid5(uuid.NAMESPACE_URL, "%s/%s/%d" % (self.id, kind, m)))
+                       for kind in ("cv", "template") for m in range(64)],
+            "Slots": sorted(set(slot_of.values())),
             "Expressions": info.runtime_expressions(self.shapes),
             "Built": time.strftime("%Y-%m-%d %H:%M"),
         }

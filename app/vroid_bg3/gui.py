@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import builder, game, gamedata, lspk, preview, tools
 
 APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
-VERSION = "1.2.7"
+VERSION = "1.2.8"
 
 SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
          ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
