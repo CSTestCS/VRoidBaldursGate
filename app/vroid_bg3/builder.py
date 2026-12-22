@@ -17,8 +17,9 @@ from . import gltf as G
 from . import vrm as vrmlib
 
 # Raised when packs must be built again (2: skeleton named as the game expects;
-# 3: the game's skeleton resource, so animations play).
-PACK_GENERATION = 3
+# 3: the game's skeleton resource, so animations play; 4: the game rig stays, the
+# avatar's own rig follows it).
+PACK_GENERATION = 4
 
 
 def bank_path(folder, avatar_id):
@@ -31,7 +32,7 @@ def bank_path(folder, avatar_id):
 # Avatar packs declare no dependency on the VRoid Avatars mod: the game switched a
 # pack that did off again, while keeping the mod itself (the pack only holds
 # resources; the mod finds it through the load order).
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (6 << 47)))
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (7 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
@@ -409,11 +410,34 @@ class Builder:
             doc.add("MaterialBank", node)
             mat_ids[p.mesh_name] = mid
 
-        # Always the game body's own skeleton resource: the game's animations are tied to
-        # it by ID (AnimationResource.SkeletonResource), so a skeleton of our own played no
-        # animation at all and left the avatar collapsed (invisible). The avatar keeps its
-        # proportions through the joint positions stored in its model file.
-        skeleton_id = body_info["SkeletonResource"]
+        # Two rigs at once. The character keeps the game body's rig (its skeleton resource,
+        # which the game's animations are tied to) as an invisible base visual, so it
+        # animates exactly as before. The avatar is attached on top with a skeleton of its
+        # own (its own bone lengths: game bone names and rest rotations, the avatar's joint
+        # positions) that the engine drives from the base rig (NeedsSkeletonRemap).
+        game_skeleton = body_info["SkeletonResource"]
+        skeleton_id = game_skeleton
+        donor_skel = gd.resource(game_skeleton) if game_skeleton else None
+        if donor_skel is not None:
+            sk = lsx.clone(donor_skel)
+            skeleton_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.id + "/skeleton"))
+            lsx.set_attr(sk, "ID", skeleton_id)
+            lsx.set_attr(sk, "Name", self.prefix + "_Skeleton", "LSString")
+            base_path = models["Base"]["path"]
+            lsx.set_attr(sk, "SourceFile", base_path, "LSWString")
+            tmpl = lsx.attr(sk, "Template") or ""
+            suffix = tmpl[tmpl.find(".", tmpl.rfind("/") + 1):] if "." in tmpl else ".Dummy_Root.0"
+            lsx.set_attr(sk, "Template", base_path[:-4] + suffix)
+            doc.add("SkeletonBank", sk)
+        else:
+            self.log("Game skeleton definition not found; the avatar uses the game's bone lengths")
+
+        rig = lsx.clone(body_visual)  # the game body visual without its meshes
+        rig_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.id + "/rig"))
+        lsx.set_attr(rig, "ID", rig_id)
+        lsx.set_attr(rig, "Name", self.prefix + "_Rig", "LSString")
+        lsx.remove_children(rig, "Objects")
+        doc.add("VisualBank", rig)
 
         visual_ids = {}
         donor_objects = lsx.children(body_visual, "Objects")
@@ -428,8 +452,8 @@ class Builder:
             suffix = tmpl[tmpl.find(".", tmpl.rfind("/") + 1):] if "." in tmpl else ".Dummy_Root.0"
             lsx.set_attr(v, "Template", mdl["path"][:-4] + suffix)
             lsx.set_attr(v, "SkeletonResource", skeleton_id)
-            if gid != "Base":
-                lsx.set_attr(v, "Slot", "VRoid_" + gid)
+            lsx.set_attr(v, "Slot", "VRoid_" + gid)
+            lsx.set_attr(v, "NeedsSkeletonRemap", "True" if skeleton_id != game_skeleton else "False", "bool")
             lo, hi = mdl["bounds"]
             lsx.set_attr(v, "BoundsMin", fvec3(lo), "fvec3")
             lsx.set_attr(v, "BoundsMax", fvec3(hi), "fvec3")
@@ -453,12 +477,12 @@ class Builder:
             cid = str(uuid.uuid5(uuid.NAMESPACE_URL, "%s/cv/%d" % (self.id, mask)))
             lsx.set_attr(cv, "ID", cid)
             lsx.set_attr(cv, "Name", "%s_Combo%d" % (self.prefix, mask), "LSString")
-            lsx.set_attr(cv, "BaseVisual", visual_ids["Base"])
+            lsx.set_attr(cv, "BaseVisual", rig_id)
             slot_proto = (lsx.children(cv, "Slots") or [None])[0]
             for kid in ("Slots", "MaterialOverrides", "RealMaterialOverrides", "MaterialParameters"):
                 lsx.remove_children(cv, kid)
-            for bit, gid in enumerate(optional):
-                if mask & (1 << bit):
+            for bit, gid in [(-1, "Base")] + list(enumerate(optional)):
+                if bit < 0 or mask & (1 << bit):
                     slot = lsx.clone(slot_proto) if slot_proto is not None else lsx.make_node("Slots", [
                         ("Bone", "FixedString", ""), ("Slot", "FixedString", ""), ("VisualResource", "FixedString", "")])
                     lsx.set_attr(slot, "Bone", "")
@@ -498,6 +522,7 @@ class Builder:
                                "DefaultSlot": groups[gid]["slot"], "DefaultShowWhen": groups[gid]["show_when"]}
                               for gid in optional],
             "Combos": combos,
+            "Visuals": sorted(visual_ids.values()),
             "Expressions": info.runtime_expressions(self.shapes),
             "Built": time.strftime("%Y-%m-%d %H:%M"),
         }

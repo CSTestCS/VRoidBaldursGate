@@ -657,9 +657,19 @@ def run(vrm, keep=True):
     res = ET.fromstring(files["Public/%s/Content/Assets/Characters/[PAK]_VRoid_%s/_merged.lsf" % (folder, result["id"])])
     regions = {r.get("id") for r in res.findall("region")}
     assert {"VisualBank", "MaterialBank", "TextureBank", "CharacterVisualBank"} <= regions, regions
-    assert "SkeletonBank" not in regions, "no skeleton of our own: animations are tied to the game's"
-    for v in lsx.bank_resources(res, "VisualBank"):
-        assert lsx.attr(v, "SkeletonResource") == SKEL_ID, "visual must use the game's skeleton resource"
+    assert "SkeletonBank" in regions, "the avatar has a rig of its own"
+    own_skel = lsx.attr(lsx.bank_resources(res, "SkeletonBank")[0], "ID")
+    visuals = {lsx.attr(v, "ID"): v for v in lsx.bank_resources(res, "VisualBank")}
+    for cv in lsx.bank_resources(res, "CharacterVisualBank"):
+        rig = visuals[lsx.attr(cv, "BaseVisual")]
+        assert lsx.attr(rig, "SkeletonResource") == SKEL_ID, "base visual must be the game's rig"
+        assert not lsx.children(rig, "Objects"), "the game's rig draws nothing"
+        slots = [lsx.attr(sl, "VisualResource") for sl in lsx.children(cv, "Slots")]
+        assert set(desc["Visuals"]) >= set(slots) and slots, slots
+    for vid in desc["Visuals"]:
+        v = visuals[vid]
+        assert lsx.attr(v, "SkeletonResource") == own_skel and lsx.attr(v, "NeedsSkeletonRemap") == "True"
+        assert lsx.children(v, "Objects")
     for cv in lsx.bank_resources(res, "CharacterVisualBank"):
         assert not lsx.children(cv, "MaterialOverrides")
     for mat in lsx.bank_resources(res, "MaterialBank"):
@@ -671,7 +681,10 @@ def run(vrm, keep=True):
     for t in lsx.bank_resources(res, "TextureBank"):
         assert lsx.attr(t, "SourceFile") in files, lsx.attr(t, "SourceFile")
     for v in lsx.bank_resources(res, "VisualBank"):
-        assert lsx.attr(v, "SourceFile") in files
+        if lsx.attr(v, "ID") in desc["Visuals"]:
+            assert lsx.attr(v, "SourceFile") in files
+        else:  # the game's rig, from the game's own files
+            assert lsx.attr(v, "SourceFile") == MODEL_DIR + "/HUM_F_NKD_Body_A.GR2", lsx.attr(v, "SourceFile")
     rt = ET.fromstring(files["Public/%s/RootTemplates/_merged.lsf" % folder])
     assert len(lsx.iter_template_objects(rt)) == 1 << n_opt
 

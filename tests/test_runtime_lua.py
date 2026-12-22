@@ -29,6 +29,7 @@ AVATAR = {
         {"Id": "Shoes", "Label": "Shoes", "DefaultSlot": "Boots", "DefaultShowWhen": "Equipped"},
     ],
     "Combos": {str(m): {"CharacterVisual": "cv-%d" % m, "Template": "tp-%d" % m} for m in range(4)},
+    "Visuals": ["vis-avatar"],
     "EquipmentRace": None,
     "Expressions": {
         "aa": [{"Shape": "Fcl_MTH_A", "Weight": 1}], "ih": [{"Shape": "Fcl_MTH_I", "Weight": 1}],
@@ -301,7 +302,12 @@ class Env:
 
     def client_entity_for(self, lua, uuid):
         env = self
-        name = "VRoid_Test_1234_Face" if self.visible_prefix(uuid[-36:]) else "HUM_F_Head"
+        visible = self.visible_prefix(uuid[-36:])
+        key = (uuid[-36:], visible)
+        cache = self.__dict__.setdefault("_client_entities", {})
+        if key in cache:
+            return cache[key]
+        name = "VRoid_Test_1234_Face" if visible else "HUM_F_Head"
 
         def set_weight(self_, shape, w):
             env.weights[shape] = w
@@ -313,11 +319,30 @@ class Env:
             "SetBlendShapeWeight": set_weight,
             "ClearBlendShapeWeights": lambda self_, s: True,
         })
-        visual = lua.table_from({
-            "ObjectDescs": lua.table_from([lua.table_from({"Renderable": renderable})]),
-            "Attachments": lua.table_from([]),
-        })
-        return lua.table_from({"Visual": lua.table_from({"Visual": visual})})
+        def mesh_visual(guid, r):
+            return lua.table_from({
+                "VisualResource": lua.table_from({"Guid": guid}),
+                "VisualFlags": lua.table_from(["CastShadow", "ShowMesh"]),
+                "ObjectDescs": lua.table_from([lua.table_from({"Renderable": r})]),
+                "Attachments": lua.table_from([]),
+            })
+        if visible:  # the game's rig (draws nothing) + the avatar + Tav's own head
+            head = lua.table_from({"Model": lua.table_from({"Name": "HUM_F_Head", "Id": "HUM_F_Head"})})
+            self.client_head = mesh_visual("vis-head", head)
+            self.client_avatar = mesh_visual("vis-avatar", renderable)
+            visual = lua.table_from({
+                "VisualResource": lua.table_from({"Guid": "vis-rig"}),
+                "VisualFlags": lua.table_from(["ShowMesh"]),
+                "ObjectDescs": lua.table_from([]),
+                "Attachments": lua.table_from([lua.table_from({"Visual": self.client_avatar}),
+                                               lua.table_from({"Visual": self.client_head})]),
+            })
+        else:
+            visual = mesh_visual("vis-body", renderable)
+            self.client_body = visual
+        ent = lua.table_from({"Visual": lua.table_from({"Visual": visual})})
+        cache[key] = ent
+        return ent
 
     def ui_root(self, lua):
         if self.ui_text is None:
@@ -501,6 +526,21 @@ class RuntimeTests(unittest.TestCase):
         self.env.run(4)
         self.assertEqual(gov.RootTemplateId, "tp-3")
         self.assert_other_untouched()
+
+    def flags(self, visual):
+        return set(self.env.from_lua(visual.VisualFlags).values()) if hasattr(
+            self.env.from_lua(visual.VisualFlags), "values") else set(self.env.from_lua(visual.VisualFlags))
+
+    def test_original_meshes_hidden_rig_kept(self):
+        self.assign()
+        self.assertNotIn("ShowMesh", self.flags(self.env.client_head), "Tav's own head must be hidden")
+        self.assertIn("CastShadow", self.flags(self.env.client_head))
+        self.assertIn("ShowMesh", self.flags(self.env.client_avatar), "the avatar must stay visible")
+        # unassign: the hidden meshes come back
+        req = {"Action": "Assign", "Uuid": CHAR, "AllSaves": False}
+        self.env.channels["server"]["Request"](self.env.to_lua(self.env.server, req), 1)
+        self.env.run(1)
+        self.assertIn("ShowMesh", self.flags(self.env.client_head), "Tav's head must come back")
 
     def test_revert(self):
         self.assign()

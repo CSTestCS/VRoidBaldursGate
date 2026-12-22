@@ -48,11 +48,15 @@ VRA.Subtitles.OnLine(function(line, nearby)
 end)
 
 local subtitleTimer = 0
+local hideTimer = 0
 Ext.Events.Tick:Subscribe(function(e)
     local dt = (e.Time and e.Time.DeltaTime) or 0.033
     if dt <= 0 or dt > 0.5 then dt = 0.033 end
-    local applied = UI.ServerState.Applied
-    if applied == nil or next(applied) == nil then return end
+    local applied = UI.ServerState.Applied or {}
+    if next(applied) == nil then
+        for uuid in pairs(VRA.Visuals.Hidden) do VRA.Visuals.ShowOriginal(uuid) end
+        return
+    end
 
     subtitleTimer = subtitleTimer + dt
     if VRA.Settings.Face.LipSync or VRA.Settings.Face.TextMood then
@@ -69,12 +73,33 @@ Ext.Events.Tick:Subscribe(function(e)
         end
     end
 
+    hideTimer = hideTimer + dt
+    if hideTimer >= 0.25 then  -- gear changes create new visuals; keep them hidden
+        hideTimer = 0
+        for uuid in pairs(VRA.Visuals.Hidden) do
+            if applied[uuid] == nil then VRA.Visuals.ShowOriginal(uuid) end
+        end
+        for uuid, info in pairs(applied) do
+            local avatar = VRA.GetAvatar(info.AvatarId or info.Avatar)
+            if avatar and avatar.Visuals then
+                local ours = {}
+                for _, id in ipairs(avatar.Visuals) do ours[id] = true end
+                local ok, err = pcall(VRA.Visuals.HideOriginal, uuid, ours)
+                if not ok and not info.HideWarned then
+                    info.HideWarned = true
+                    VRA.Warn("Could not hide the original meshes: " .. tostring(err))
+                end
+            end
+        end
+    end
+
     for uuid, info in pairs(applied) do
         local avatar = VRA.GetAvatar(info.Avatar)
         if avatar and avatar.Expressions and next(avatar.Expressions) ~= nil then
             local ok, err = pcall(F.Update, uuid, avatar, dt)
             if not ok then
                 VRA.Warn("Face update failed: " .. tostring(err))
+                info.AvatarId = info.AvatarId or info.Avatar
                 info.Avatar = nil -- stop retrying every frame
             end
         end

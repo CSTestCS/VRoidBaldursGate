@@ -63,6 +63,62 @@ function V.ResourceReport(cvId, folder, uuid)
     return table.concat(out, "; ")
 end
 
+-- Two rigs at once: the character's own rig keeps animating; everything it would draw
+-- (its head, hair, gear: any mesh that isn't the avatar's) is hidden by clearing the
+-- ShowMesh flag of that visual. Nothing is removed, so the rig is untouched.
+local SHOW_MESH = 0x1000
+V.Hidden = V.Hidden or {}
+
+local function setShowMesh(visual, on)
+    return pcall(function()
+        local flags = visual.VisualFlags
+        if type(flags) == "number" then
+            visual.VisualFlags = on and (flags | SHOW_MESH) or (flags & ~SHOW_MESH)
+        else
+            local out, has = {}, false
+            for _, f in ipairs(flags or {}) do
+                if f == "ShowMesh" then has = true end
+                if f ~= "ShowMesh" then out[#out + 1] = f end
+            end
+            if on then out[#out + 1] = "ShowMesh" end
+            if has ~= on then visual.VisualFlags = out end
+        end
+    end)
+end
+
+local function resourceId(visual)
+    local ok, id = pcall(function() return visual.VisualResource and visual.VisualResource.Guid end)
+    return ok and id and tostring(id) or ""
+end
+
+-- Hide every visual of the character that has meshes and isn't one of `ours` (set of IDs).
+function V.HideOriginal(uuid, ours)
+    local hidden = V.Hidden[uuid] or {}
+    V.Hidden[uuid] = hidden
+    local count = 0
+    local function visit(visual, depth)
+        if visual == nil or depth > 6 then return end
+        local ok, descs = pcall(function() return visual.ObjectDescs end)
+        if ok and descs and #descs > 0 and not ours[resourceId(visual)] then
+            if setShowMesh(visual, false) then
+                hidden[visual] = true
+                count = count + 1
+            end
+        end
+        local ok2, atts = pcall(function() return visual.Attachments end)
+        if ok2 and atts then
+            for _, att in ipairs(atts) do visit(att.Visual, depth + 1) end
+        end
+    end
+    visit(V.RootVisual(uuid), 0)
+    return count
+end
+
+function V.ShowOriginal(uuid)
+    for visual in pairs(V.Hidden[uuid] or {}) do setShowMesh(visual, true) end
+    V.Hidden[uuid] = nil
+end
+
 function V.RootVisual(uuid)
     local e = Ext.Entity.Get(uuid)
     if e == nil then return nil end

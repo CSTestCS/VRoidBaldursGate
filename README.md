@@ -133,9 +133,11 @@ own, for BG3 Mod Manager (the program installs it automatically).
   packs made by 1.2.2 or older declared a dependency it rejected). Close the game and start the
   avatar maker: it fixes older packs and switches them back on by itself; *Check game* also has a
   *Switch them on* button.
-* **Avatar built with 1.2.5 or older is invisible / the original head floats / no animation**:
-  those builds gave the avatar a skeleton the game has no animations for. Build the
-  avatar again with the current version (the installed list marks such packs).
+* **Avatar built with 1.2.6 or older is invisible / the original head floats / no animation**:
+  build the avatar again with the current version (the installed list marks such packs).
+  Since 1.2.7 the character keeps the game's own rig, which animates as usual but draws
+  nothing (its head, hair and gear meshes are hidden, not removed); the avatar has a rig of
+  its own, with its own bone lengths, that follows the game's rig.
 * **Original character hidden but no avatar** ("Avatar not visible … with any method"): packs
   made by 1.2.3 or older stored the avatar's model definitions where the game doesn't read them.
   Close the game and start the avatar maker; it fixes installed packs by itself. If it still
