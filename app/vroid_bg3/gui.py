@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import builder, game, gamedata, lspk, preview, tools
 
 APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 
 SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
          ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
@@ -131,6 +131,7 @@ class App(tk.Tk):
         self._build_ui()
         self._fill_characters(self.settings.get("character_key", ""))
         self.refresh_game_status()
+        self.reactivate_if_needed()
         self.refresh_installed()
         if self.vrm.get() and os.path.isfile(self.vrm.get()):
             self.load_vrm(self.vrm.get(), keep_parts=self.settings.get("parts", {}))
@@ -479,6 +480,8 @@ class App(tk.Tk):
         names[game.PLAYER_KEY] = "your own character"
         for d in self._installed:
             who = [names.get(k, "a character chosen in game") for k, v in assigned.items() if v == d.get("Id")]
+            if d.get("ModUUID") and d["ModUUID"] not in (game.active_mod_uuids() or set()):
+                who.append("SWITCHED OFF in the game's mod list – press Check game")
             self.installed.insert("end", "%s   (%s body)   →  %s" % (
                 d.get("Name", d.get("Id")), d.get("BodyType", "?"),
                 ", ".join(who) if who else "not assigned yet (F10 in game)"))
@@ -564,6 +567,21 @@ class App(tk.Tk):
             self.refresh_installed()
             self.log("Removed %s." % d.get("Name"))
 
+    def reactivate_if_needed(self):
+        """Avatar packs the game switched off (e.g. because it was running during a build)
+        are switched back on while the game is closed."""
+        try:
+            if not game.game_running():
+                fixed = game.upgrade_packs()
+                if fixed:
+                    self.log("Updated older avatar pack(s) so the game keeps them switched on: " + ", ".join(fixed))
+            off = game.inactive_avatars()
+            if off and not game.game_running():
+                game.reactivate(builder.RUNTIME_MOD)
+                self.log("Switched back on in the game's mod list: " + ", ".join(d.get("Name", "?") for d in off))
+        except Exception as e:
+            self.log("Could not check the game's mod list: %s" % e)
+
     def diagnosis(self):
         names = {c["Uuid"]: c["Name"] for c in self.characters}
         return game.diagnose(self.game_dir.get(), builder.RUNTIME_MOD[2], names)
@@ -585,6 +603,24 @@ class App(tk.Tk):
             txt.insert("end", ("  OK   " if ok else "  !!   ") + text + "\n", "ok" if ok else "bad")
         txt.insert("end", "\nLog written by the in-game mod (newest session)\n\n" + (logs or "(none yet)\n"))
         txt.configure(state="disabled")
+        if game.inactive_avatars() or any(not ok and "NOT active" in t for ok, t in checks):
+            bar = ttk.Frame(win, padding=6)
+            bar.pack(side="bottom", fill="x", before=txt)
+
+            def fix():
+                if game.game_running():
+                    messagebox.showwarning(APP_NAME, "Please close Baldur's Gate 3 first: it rewrites its mod list "
+                                                     "when it exits.", parent=win)
+                    return
+                msg = game.reactivate(builder.RUNTIME_MOD)
+                win.destroy()
+                self.refresh_installed()
+                messagebox.showinfo(APP_NAME, msg + "\n\nStart the game and load your save.")
+                self.show_diagnosis()
+
+            ttk.Label(bar, text="Some VRoid mods are switched off in the game's mod list.").pack(side="left")
+            ttk.Button(bar, text="Switch them on", command=fix).pack(side="left", padx=8)
+            self._fix_button = fix
         self._diag_window = win
         return checks
 

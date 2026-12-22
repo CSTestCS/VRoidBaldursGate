@@ -195,6 +195,56 @@ def installed_avatars():
     return out
 
 
+AVATAR_VERSION = str(1 << 55)
+
+
+def avatar_mod_entry(avatar_id, name, mod_uuid):
+    """(folder, name, uuid, version64) of an avatar pack for modsettings.lsx."""
+    return ("VRoidAvatar_" + avatar_id, "VRoid Avatar: " + name, mod_uuid, AVATAR_VERSION)
+
+
+def inactive_avatars():
+    """Installed avatar packs that are not switched on in the game's mod list."""
+    active = active_mod_uuids()
+    if active is None:
+        return []
+    return [d for d in installed_avatars() if d.get("ModUUID") and d["ModUUID"] not in active]
+
+
+def upgrade_packs():
+    """Remove the dependency that older avatar packs (program 1.2.2 and earlier) declared
+    in their meta.lsx: the game switched such packs off. Returns the names changed."""
+    from . import lspk
+    changed = []
+    for d in installed_avatars():
+        path = d.get("Pak")
+        try:
+            files = lspk.read_package(path)
+        except Exception:
+            continue
+        key = next((k for k in files if k.startswith("Mods/") and k.endswith("/meta.lsx")), None)
+        if key is None:
+            continue
+        text = files[key].decode("utf-8")
+        new = re.sub(r'<node id="Dependencies">.*?</node>\s*(?=<node id="ModuleInfo")',
+                     '<node id="Dependencies"/>\n', text, count=1, flags=re.S)
+        if new == text:
+            continue
+        files[key] = new.encode("utf-8")
+        tmp = path + ".tmp"
+        lspk.write_package(tmp, sorted(files.items()))
+        os.replace(tmp, path)
+        changed.append(d.get("Name", d.get("Id")))
+    return changed
+
+
+def reactivate(runtime_mod):
+    """Switch the VRoid Avatars mod and every installed avatar pack (back) on."""
+    mods = [runtime_mod] + [avatar_mod_entry(d["Id"], d.get("Name", d["Id"]), d["ModUUID"])
+                            for d in installed_avatars() if d.get("ModUUID")]
+    return register_mods(mods)
+
+
 def remove_avatar(desc):
     if os.path.isfile(desc["Pak"]):
         os.remove(desc["Pak"])

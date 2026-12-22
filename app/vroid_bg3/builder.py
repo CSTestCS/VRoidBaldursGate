@@ -16,7 +16,10 @@ from . import dds, fitting, game, gamedata, lspk, lsx, tools
 from . import gltf as G
 from . import vrm as vrmlib
 
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (2 << 47)))
+# Avatar packs declare no dependency on the VRoid Avatars mod: the game switched a
+# pack that did off again, while keeping the mod itself (the pack only holds
+# resources; the mod finds it through the load order).
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (3 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
@@ -494,14 +497,14 @@ class Builder:
         with open(os.path.join(mdir, "meta.lsx"), "wb") as f:
             f.write(lsx.meta_lsx(self.folder, "VRoid Avatar: " + descriptor["Name"], self.mod_uuid,
                                  "VRoid avatar pack for the VRoid Avatars mod (%s body)." % descriptor["BodyType"],
-                                 "VRoid Avatar Maker", [RUNTIME_MOD]))
+                                 "VRoid Avatar Maker", []))  # no dependency: see AVATAR_VERSION
         os.makedirs(self.o["out_dir"], exist_ok=True)
         pak = os.path.join(self.o["out_dir"], self.folder + ".pak")
         lspk.write_package(pak, lspk.collect_folder(root))
         info = {"Mods": [{"Author": "VRoid Avatar Maker", "Name": "VRoid Avatar: " + descriptor["Name"],
                           "Folder": self.folder, "Version": "1.0.0.0", "Description": "VRoid avatar pack",
                           "UUID": self.mod_uuid, "Created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                          "Dependencies": [RUNTIME_MOD[2]], "Group": self.mod_uuid}], "MD5": ""}
+                          "Dependencies": [], "Group": self.mod_uuid}], "MD5": ""}
         zpath = os.path.join(self.o["out_dir"], self.folder + ".zip")
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(pak, os.path.basename(pak))
@@ -514,8 +517,7 @@ class Builder:
         if runtime and os.path.isfile(runtime):
             game.install_pak(runtime)
         game.install_pak(pak)
-        msgs.append(game.register_mods([RUNTIME_MOD, (self.folder, "VRoid Avatar: " + self.display_name, self.mod_uuid,
-                                                      str(1 << 55))]))
+        msgs.append(game.register_mods([RUNTIME_MOD, game.avatar_mod_entry(self.id, self.display_name, self.mod_uuid)]))
         if self.character:
             game.assign_avatar(self.character["Key"], self.id)
             msgs.append("It replaces %s only (in every save)." % self.character.get("Name", "the chosen character"))

@@ -128,6 +128,11 @@ own, for BG3 Mod Manager (the program installs it automatically).
   and shows the log the in-game mod wrote while you played (which character it recognised as your
   own, which method it used, and any error). If something is wrong in game you also get an
   on-screen message. Build with the game closed: the game rewrites its mod list when it exits.
+* **"avatar … is not installed" / "Found 0 avatar pack(s)" in the game log**: the game switched the
+  avatar pack off in its mod list (it does that when its list is changed while it is running, and
+  packs made by 1.2.2 or older declared a dependency it rejected). Close the game and start the
+  avatar maker: it fixes older packs and switches them back on by itself; *Check game* also has a
+  *Switch them on* button.
 * **Avatar still doesn't appear**: in the F10 window open *Diagnostics*, press *Re-apply all avatars*;
   in *Characters* try the other *Method*. The Script Extender's console (and the mod's log in
   *Diagnostics*) shows what happened.

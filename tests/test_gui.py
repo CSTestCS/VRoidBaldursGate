@@ -165,6 +165,44 @@ def main(vrm, shots=None):
     assert any(ok and "mod ran" in t for ok, t in checks), checks
     assert "running; applying avatars" in logs
 
+    # The game switched the avatar pack off (e.g. it was running during the build, or the
+    # pack was made by version 1.2.2 or older and declared a dependency).
+    import re
+    from vroid_bg3 import lspk, lsx
+    pak = installed[0]["Pak"]
+    files = lspk.read_package(pak)
+    meta_key = next(k for k in files if k.endswith("/meta.lsx"))
+    assert b"ModuleShortDesc" not in files[meta_key], "new packs must not declare a dependency"
+    old_meta = lsx.meta_lsx(meta_key.split("/")[1], "VRoid Avatar: x", installed[0]["ModUUID"], "d", "a",
+                            [gui.builder.RUNTIME_MOD])
+    files[meta_key] = old_meta
+    lspk.write_package(pak, sorted(files.items()))
+    ms_path = gui.game.modsettings_path()
+    ms = open(ms_path, encoding="utf-8").read()
+    ms = re.sub(r'<node id="ModuleShortDesc">(?:(?!</node>).)*%s.*?</node>' % installed[0]["ModUUID"], "", ms,
+                flags=re.S)
+    open(ms_path, "w", encoding="utf-8").write(ms)
+    assert installed[0]["ModUUID"] not in (gui.game.active_mod_uuids() or set())
+    assert [d["Id"] for d in gui.game.inactive_avatars()] == [installed[0]["Id"]]
+    checks = app.show_diagnosis()
+    assert any(not ok and "NOT active" in t for ok, t in checks), checks
+    assert hasattr(app, "_fix_button")
+    app._diag_window.destroy()
+    # restarting the program (with the game closed) repairs both
+    app.destroy()
+    app = gui.App()
+    t0 = time.time()
+    while time.time() - t0 < 1.0:
+        app.update()
+        time.sleep(0.05)
+    assert installed[0]["ModUUID"] in gui.game.active_mod_uuids(), "avatar pack not switched back on"
+    files = lspk.read_package(pak)
+    assert b"ModuleShortDesc" not in files[meta_key], "old dependency not removed"
+    ET_ok = __import__("xml.etree.ElementTree").etree.ElementTree.fromstring(files[meta_key])
+    assert "Switched back on" in app.log_text.get("1.0", "end"), app.log_text.get("1.0", "end")
+    assert "Updated older avatar pack" in app.log_text.get("1.0", "end")
+    assert all(ok for ok, t in app.diagnosis()[0] if "mod ran" not in t and "not run" not in t), app.diagnosis()[0]
+
     app.installed.selection_set(0)
     app.remove_selected()
     app.update()

@@ -258,7 +258,10 @@ end
 function VRA.Apply.Character(uuid, avatarId, methodIndex)
     uuid = VRA.Guid(uuid)
     local avatar = VRA.GetAvatar(avatarId)
-    if avatar == nil then return false, "avatar '" .. tostring(avatarId) .. "' is not installed" end
+    if avatar == nil then
+        return false, "avatar pack '" .. tostring(avatarId) .. "' is not loaded by the game (switched off in "
+            .. "its mod list). Close the game, open the avatar maker and press 'Check game', then 'Switch them on'"
+    end
 
     local state = VRA.Applied[uuid]
     if state and state.Avatar ~= avatarId then
