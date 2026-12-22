@@ -16,10 +16,17 @@ from . import dds, fitting, game, gamedata, lspk, lsx, tools
 from . import gltf as G
 from . import vrm as vrmlib
 
+def bank_path(folder, avatar_id):
+    """Where the game reads the avatar's visual/material/texture bank. The game only loads
+    banks inside a folder named "[PAK]_<name>" (packs from 1.2.3 and older lacked it, so
+    nothing of the avatar loaded and the character became invisible)."""
+    return "Public/%s/Content/Assets/Characters/[PAK]_VRoid_%s/_merged.lsf" % (folder, avatar_id)
+
+
 # Avatar packs declare no dependency on the VRoid Avatars mod: the game switched a
 # pack that did off again, while keeping the mod itself (the pack only holds
 # resources; the mod finds it through the load order).
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (3 << 47)))
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (4 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
@@ -462,7 +469,7 @@ class Builder:
             ]))
             combos[str(mask)] = {"CharacterVisual": cid, "Template": tid}
 
-        content = os.path.join(self.stage, "pak", "Public", self.folder, "Content", "Assets", "VRoid", self.id)
+        content = os.path.join(self.stage, "pak", *bank_path(self.folder, self.id).split("/")[:-1])
         os.makedirs(content, exist_ok=True)
         lsx_path = os.path.join(self.stage, "merged.lsx")
         doc.write(lsx_path)

@@ -225,12 +225,18 @@ def upgrade_packs():
         key = next((k for k in files if k.startswith("Mods/") and k.endswith("/meta.lsx")), None)
         if key is None:
             continue
+        before = dict(files)
         text = files[key].decode("utf-8")
-        new = re.sub(r'<node id="Dependencies">.*?</node>\s*(?=<node id="ModuleInfo")',
-                     '<node id="Dependencies"/>\n', text, count=1, flags=re.S)
-        if new == text:
+        files[key] = re.sub(r'<node id="Dependencies">.*?</node>\s*(?=<node id="ModuleInfo")',
+                            '<node id="Dependencies"/>\n', text, count=1, flags=re.S).encode("utf-8")
+        # 1.2.3 and older put the bank outside a [PAK]_ folder, where the game never loads it
+        for k in list(files):
+            m = re.match(r"Public/([^/]+)/Content/Assets/VRoid/([^/]+)/_merged\.lsf$", k)
+            if m:
+                from .builder import bank_path
+                files[bank_path(m.group(1), m.group(2))] = files.pop(k)
+        if files == before:
             continue
-        files[key] = new.encode("utf-8")
         tmp = path + ".tmp"
         lspk.write_package(tmp, sorted(files.items()))
         os.replace(tmp, path)

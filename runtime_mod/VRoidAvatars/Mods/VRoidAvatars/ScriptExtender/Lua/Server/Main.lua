@@ -170,7 +170,10 @@ function S.RequestVerify(uuid, state)
     Ext.Timer.WaitFor(2500, function()
         local st = VRA.Applied[uuid]
         if st and st.Token == token then
-            VRA.Net.Broadcast("Verify", { Uuid = uuid, Token = token, Prefix = VRA.GetAvatar(st.Avatar).ModelPrefix })
+            local av = VRA.GetAvatar(st.Avatar) or {}
+            local combo = av.Combos and av.Combos[tostring(st.Mask or 0)] or {}
+            VRA.Net.Broadcast("Verify", { Uuid = uuid, Token = token, Prefix = av.ModelPrefix,
+                CharacterVisual = combo.CharacterVisual, Folder = "VRoidAvatar_" .. tostring(st.Avatar) })
         end
     end)
 end
@@ -179,6 +182,7 @@ VRA.Net.On("VerifyResult", function(data)
     local st = VRA.Applied[data.Uuid]
     if st == nil or st.Token ~= data.Token or st.Verified ~= nil then return end
     st.Verified = data.Ok == true
+    if data.Detail then VRA.Log("Avatar resources on " .. data.Uuid .. ": " .. tostring(data.Detail)) end
     if st.Verified then
         VRA.Log("Avatar verified on " .. data.Uuid .. " (" .. st.Method .. ")")
         VRA.Apply.RememberMethod(data.Uuid, st.Method)

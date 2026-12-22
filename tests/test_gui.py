@@ -176,6 +176,9 @@ def main(vrm, shots=None):
     old_meta = lsx.meta_lsx(meta_key.split("/")[1], "VRoid Avatar: x", installed[0]["ModUUID"], "d", "a",
                             [gui.builder.RUNTIME_MOD])
     files[meta_key] = old_meta
+    new_bank = next(k for k in files if "/[PAK]_VRoid_" in k)
+    old_bank = "Public/%s/Content/Assets/VRoid/%s/_merged.lsf" % (meta_key.split("/")[1], installed[0]["Id"])
+    files[old_bank] = files.pop(new_bank)
     lspk.write_package(pak, sorted(files.items()))
     ms_path = gui.game.modsettings_path()
     ms = open(ms_path, encoding="utf-8").read()
@@ -198,6 +201,7 @@ def main(vrm, shots=None):
     assert installed[0]["ModUUID"] in gui.game.active_mod_uuids(), "avatar pack not switched back on"
     files = lspk.read_package(pak)
     assert b"ModuleShortDesc" not in files[meta_key], "old dependency not removed"
+    assert new_bank in files and old_bank not in files, "bank not moved into its [PAK]_ folder"
     ET_ok = __import__("xml.etree.ElementTree").etree.ElementTree.fromstring(files[meta_key])
     assert "Switched back on" in app.log_text.get("1.0", "end"), app.log_text.get("1.0", "end")
     assert "Updated older avatar pack" in app.log_text.get("1.0", "end")

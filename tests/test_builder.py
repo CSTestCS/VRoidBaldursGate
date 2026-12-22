@@ -640,7 +640,7 @@ def run(vrm, keep=True):
     assert abs(top - 1.76) < 0.08, "avatar should be scaled to the game head height (~1.76), got %.3f" % top
     assert bottom > -0.08, "feet below the ground: %.3f" % bottom
 
-    res = ET.fromstring(files["Public/%s/Content/Assets/VRoid/%s/_merged.lsf" % (folder, result["id"])])
+    res = ET.fromstring(files["Public/%s/Content/Assets/Characters/[PAK]_VRoid_%s/_merged.lsf" % (folder, result["id"])])
     regions = {r.get("id") for r in res.findall("region")}
     assert {"VisualBank", "MaterialBank", "TextureBank", "CharacterVisualBank"} <= regions, regions
     assert ("SkeletonBank" in regions) == keep

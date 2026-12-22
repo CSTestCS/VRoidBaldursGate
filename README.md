@@ -133,6 +133,10 @@ own, for BG3 Mod Manager (the program installs it automatically).
   packs made by 1.2.2 or older declared a dependency it rejected). Close the game and start the
   avatar maker: it fixes older packs and switches them back on by itself; *Check game* also has a
   *Switch them on* button.
+* **Original character hidden but no avatar** ("Avatar not visible … with any method"): packs
+  made by 1.2.3 or older stored the avatar's model definitions where the game doesn't read them.
+  Close the game and start the avatar maker; it fixes installed packs by itself. If it still
+  happens, the game log line "Avatar resources on …" says what the game did and didn't load.
 * **Avatar still doesn't appear**: in the F10 window open *Diagnostics*, press *Re-apply all avatars*;
   in *Characters* try the other *Method*. The Script Extender's console (and the mod's log in
   *Diagnostics*) shows what happened.
