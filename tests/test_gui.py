@@ -3,6 +3,7 @@
 Uses the fake game install from test_builder.py. Message boxes are recorded instead
 of shown. Usage: python tests/test_gui.py avatar.vrm [screenshot_dir]
 """
+import json
 import os
 import subprocess
 import sys
@@ -179,6 +180,11 @@ def main(vrm, shots=None):
     new_bank = next(k for k in files if "/[PAK]_VRoid_" in k)
     old_bank = "Public/%s/Content/Assets/VRoid/%s/_merged.lsf" % (meta_key.split("/")[1], installed[0]["Id"])
     files[old_bank] = files.pop(new_bank)
+    desc_key = next(k for k in files if k.endswith("/VRoidAvatar.json"))
+    old_desc = json.loads(files[desc_key])
+    assert old_desc["Generation"] == gui.builder.PACK_GENERATION
+    old_desc.pop("Generation")
+    files[desc_key] = json.dumps(old_desc).encode()
     lspk.write_package(pak, sorted(files.items()))
     ms_path = gui.game.modsettings_path()
     ms = open(ms_path, encoding="utf-8").read()
@@ -205,7 +211,11 @@ def main(vrm, shots=None):
     ET_ok = __import__("xml.etree.ElementTree").etree.ElementTree.fromstring(files[meta_key])
     assert "Switched back on" in app.log_text.get("1.0", "end"), app.log_text.get("1.0", "end")
     assert "Updated older avatar pack" in app.log_text.get("1.0", "end")
-    assert all(ok for ok, t in app.diagnosis()[0] if "mod ran" not in t and "not run" not in t), app.diagnosis()[0]
+    assert "Build again with this version" in app.log_text.get("1.0", "end")
+    assert "OLDER VERSION" in app.installed.get(0)
+    assert any(not ok and "older version" in t for ok, t in app.diagnosis()[0])
+    assert all(ok for ok, t in app.diagnosis()[0]
+               if "mod ran" not in t and "not run" not in t and "older version" not in t), app.diagnosis()[0]
 
     app.installed.selection_set(0)
     app.remove_selected()

@@ -198,6 +198,12 @@ def installed_avatars():
 AVATAR_VERSION = str(1 << 55)
 
 
+def is_outdated(desc):
+    """Packs built before the current pack generation must be built again."""
+    from .builder import PACK_GENERATION
+    return desc.get("Format") is not None and int(desc.get("Generation", 1)) < PACK_GENERATION
+
+
 def avatar_mod_entry(avatar_id, name, mod_uuid):
     """(folder, name, uuid, version64) of an avatar pack for modsettings.lsx."""
     return ("VRoidAvatar_" + avatar_id, "VRoid Avatar: " + name, mod_uuid, AVATAR_VERSION)
@@ -382,6 +388,9 @@ def diagnose(game_dir, runtime_uuid, character_names=None):
         on = active is not None and d.get("ModUUID") in active
         checks.append((on, "Avatar '%s' (%s body) %s" % (d.get("Name"), d.get("BodyType"),
                                                          "active" if on else "is NOT active in the game's mod list")))
+        if is_outdated(d):
+            checks.append((False, "Avatar '%s' was built by an older version of this program, whose models the "
+                                  "game can't show: build it again (same VRM, same choices)" % d.get("Name")))
     assigned = assignments()
     ids = {d.get("Id"): d.get("Name") for d in avatars}
     if not assigned:

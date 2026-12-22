@@ -9,6 +9,7 @@ Usage: python tests/test_builder.py path/to/avatar.vrm [--shared-skeleton]
 import json
 import math
 import os
+import subprocess
 import shutil
 import stat
 import struct
@@ -627,6 +628,19 @@ def run(vrm, keep=True):
             names_t = (mesh.get("extras") or {}).get("targetNames", [])
             if names_t:
                 print("  %s morphs: %d (%s...)" % (mesh["name"], len(names_t), ", ".join(names_t[:4])))
+    for n in (gr2s if not os.environ.get("REAL_DIVINE") else []):  # skeleton found by Template name
+        js = glb_json(files[n])
+        tops = [js["nodes"][i].get("name") for i in js["scenes"][0]["nodes"] if "mesh" not in js["nodes"][i]]
+        assert tops == ["Dummy_Root"], "skeleton top node should be Dummy_Root, got %s" % tops
+    if os.environ.get("REAL_DIVINE"):
+        stage = [d for d in os.listdir(os.path.join(root, "out")) if d.startswith("build_")][0]
+        for dirpath, _d, fnames in os.walk(os.path.join(root, "out", stage, "pak")):
+            for fn in fnames:
+                if fn.endswith(".GR2"):
+                    r = subprocess.run([os.environ["REAL_DIVINE"], "-g", "bg3", "-a", "convert-model", "-s",
+                                        os.path.join(dirpath, fn), "-d", os.path.join(root, "chk.dae"),
+                                        "-i", "gr2", "-o", "dae"], capture_output=True, text=True)
+                    assert "with skeleton Dummy_Root" in r.stdout + r.stderr, (fn, r.stdout, r.stderr)
     base = [n for n in gr2s if n.endswith("_Base.GR2")][0]
     ref = os.path.join(root, "glb", "body.glb")
     if os.environ.get("REAL_DIVINE"):

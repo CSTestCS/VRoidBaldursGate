@@ -653,8 +653,13 @@ def export_skeleton(bskel, mapping, final_joints, keep_proportions):
     return world
 
 
-def write_model(path, body, bskel, world, parts, scene_ext, model_name):
-    """Write a skinned glb for LSLib: the BG3 skeleton (moved joints) + the given parts."""
+def write_model(path, body, bskel, world, parts, scene_ext, model_name, skeleton_name="Dummy_Root"):
+    """Write a skinned glb for LSLib: the BG3 skeleton (moved joints) + the given parts.
+
+    LSLib names the GR2 skeleton after the top node of the armature, and the game finds a
+    model's skeleton by that name (the ".Dummy_Root.0" end of a visual's Template). LSLib's
+    own GR2->glb export drops that node, so it is put back here; without it the skeleton was
+    called "Root_M", the game found nothing, and the character turned invisible."""
     w = G.GlbWriter()
     joint_set = set(bskel.nodes)
     keep = set()
@@ -690,6 +695,10 @@ def write_model(path, body, bskel, world, parts, scene_ext, model_name):
         if kids:
             node["children"] = kids
         w.add_node(node, root=p < 0)
+    roots = list(w.json["scenes"][0]["nodes"])
+    if skeleton_name and not (len(roots) == 1 and w.json["nodes"][roots[0]].get("name") == skeleton_name):
+        top = w.add_node({"name": skeleton_name, "children": roots})
+        w.json["scenes"][0]["nodes"] = [top]
     ibm = np.array([np.linalg.inv(world[i]).T.ravel() for i in range(len(bskel.nodes))], np.float32)
     w.json["skins"].append({"joints": [new_index[j] for j in bskel.nodes],
                             "inverseBindMatrices": w.accessor(ibm, "MAT4")})

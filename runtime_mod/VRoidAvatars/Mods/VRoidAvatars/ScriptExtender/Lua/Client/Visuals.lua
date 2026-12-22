@@ -31,18 +31,23 @@ end
 function V.ResourceReport(cvId, folder)
     local out = {}
     local ok, err = pcall(function()
-        local packs = {}
-        for _, name in ipairs(Ext.Resource.GetPackages() or {}) do
-            if folder and tostring(name):find(folder, 1, true) then packs[#packs + 1] = tostring(name) end
+        if type(Ext.Resource.GetPackages) == "function" then
+            local packs = {}
+            for _, name in ipairs(Ext.Resource.GetPackages() or {}) do
+                if folder and tostring(name):find(folder, 1, true) then packs[#packs + 1] = tostring(name) end
+            end
+            out[#out + 1] = "resource packages of this pack: " .. (#packs > 0 and table.concat(packs, ", ") or "NONE")
         end
-        out[#out + 1] = "resource packages of this pack: " .. (#packs > 0 and table.concat(packs, ", ") or "NONE")
         if cvId then
             local cv = Ext.Resource.Get(cvId, "CharacterVisual")
             out[#out + 1] = "character visual " .. cvId .. ": " .. (cv and "loaded" or "MISSING")
             if cv then
                 local base = Ext.Resource.Get(cv.BaseVisual, "Visual")
                 out[#out + 1] = "base visual " .. tostring(cv.BaseVisual) .. ": " .. (base and "loaded" or "MISSING")
-                if base then out[#out + 1] = "model file: " .. tostring(base.SourceFile) end
+                if base then
+                    local function get(k) local ok2, v = pcall(function() return base[k] end) return ok2 and v or "?" end
+                    out[#out + 1] = "model file: " .. tostring(get("SourceFile")) .. " (" .. tostring(get("Template")) .. ")"
+                end
             end
         end
     end)

@@ -16,6 +16,10 @@ from . import dds, fitting, game, gamedata, lspk, lsx, tools
 from . import gltf as G
 from . import vrm as vrmlib
 
+# Raised when packs must be built again (2: skeleton named as the game expects).
+PACK_GENERATION = 2
+
+
 def bank_path(folder, avatar_id):
     """Where the game reads the avatar's visual/material/texture bank. The game only loads
     banks inside a folder named "[PAK]_<name>" (packs from 1.2.3 and older lacked it, so
@@ -26,7 +30,7 @@ def bank_path(folder, avatar_id):
 # Avatar packs declare no dependency on the VRoid Avatars mod: the game switched a
 # pack that did off again, while keeping the mod itself (the pack only holds
 # resources; the mod finds it through the load order).
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (4 << 47)))
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (5 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
@@ -122,6 +126,7 @@ class Builder:
 
         self.log("Reading game data for " + o["body_type"])
         body_info = gd.body_type(o["body_type"])
+        self.body_info = body_info
 
         parts, world, final_scale = self.fit_avatar(info, body_info)
         groups = self.classify_parts(parts)
@@ -273,12 +278,25 @@ class Builder:
     def asset_path(self, *rel):
         return "/".join(("Generated", "Public", self.folder, "Assets", "VRoid", self.id) + rel)
 
+    def skeleton_name(self):
+        """Name of the game body's GR2 skeleton, from its visual's Template ("<file>.<skeleton>.<n>")."""
+        try:
+            v = self.gd.resource(self.body_info["BodyVisual"])
+            tmpl = (lsx.attr(v, "Template") or "").rsplit("/", 1)[-1]
+            parts = tmpl.split(".")
+            if len(parts) >= 3 and parts[-2]:
+                return parts[-2]
+        except Exception:
+            pass
+        return "Dummy_Root"
+
     def export_models(self, world, groups):
         out = {}
         for gid, grp in groups.items():
             model = "%s_%s" % (self.prefix, gid)
             glb = os.path.join(self.stage, model + ".glb")
-            fitting.write_model(glb, self.body, self.bskel, world, grp["parts"], self.scene_ext, model)
+            fitting.write_model(glb, self.body, self.bskel, world, grp["parts"], self.scene_ext, model,
+                                self.skeleton_name())
             rel = self.asset_path(model + ".GR2")
             dest = os.path.join(self.stage, "pak", rel.replace("/", os.sep))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -481,7 +499,7 @@ class Builder:
         self.divine.convert_resource(rt_lsx, os.path.join(rt_dir, "_merged.lsf"))
 
         return {
-            "Format": 1, "Id": self.id, "Name": self.o.get("name") or info.title,
+            "Format": 1, "Generation": PACK_GENERATION, "Id": self.id, "Name": self.o.get("name") or info.title,
             "BodyType": self.o["body_type"], "ModUUID": self.mod_uuid, "ModelPrefix": self.prefix,
             "Character": (self.character or {}).get("Name", ""),
             "Scale": round(float(final_scale), 4),

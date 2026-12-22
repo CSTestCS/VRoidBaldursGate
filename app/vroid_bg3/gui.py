@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import builder, game, gamedata, lspk, preview, tools
 
 APP_NAME = "VRoid Avatar Maker for Baldur's Gate 3"
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 
 SLOTS = [("", "Always visible"), ("Helmet", "Head (helmet)"), ("Breast", "Body armour"), ("Cloak", "Cloak"),
          ("Gloves", "Hands (gloves)"), ("Boots", "Feet (boots)"), ("Underwear", "Underwear"),
@@ -482,6 +482,8 @@ class App(tk.Tk):
             who = [names.get(k, "a character chosen in game") for k, v in assigned.items() if v == d.get("Id")]
             if d.get("ModUUID") and d["ModUUID"] not in (game.active_mod_uuids() or set()):
                 who.append("SWITCHED OFF in the game's mod list – press Check game")
+            if game.is_outdated(d):
+                who.insert(0, "MADE BY AN OLDER VERSION – build it again")
             self.installed.insert("end", "%s   (%s body)   →  %s" % (
                 d.get("Name", d.get("Id")), d.get("BodyType", "?"),
                 ", ".join(who) if who else "not assigned yet (F10 in game)"))
@@ -575,6 +577,9 @@ class App(tk.Tk):
                 fixed = game.upgrade_packs()
                 if fixed:
                     self.log("Updated older avatar pack(s) so the game keeps them switched on: " + ", ".join(fixed))
+            old = [d.get("Name", "?") for d in game.installed_avatars() if game.is_outdated(d)]
+            if old:
+                self.log("Build again with this version (older builds stay invisible in game): " + ", ".join(old))
             off = game.inactive_avatars()
             if off and not game.game_running():
                 game.reactivate(builder.RUNTIME_MOD)
