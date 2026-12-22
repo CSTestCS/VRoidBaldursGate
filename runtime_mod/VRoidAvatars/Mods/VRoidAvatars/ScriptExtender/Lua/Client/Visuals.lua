@@ -28,8 +28,16 @@ local function walk(visual, fn, depth)
 end
 
 -- Why an avatar might be invisible: did the game load its resources at all?
-function V.ResourceReport(cvId, folder)
+function V.ResourceReport(cvId, folder, uuid)
     local out = {}
+    if uuid then
+        local names, n = {}, 0
+        walk(V.RootVisual(uuid), function(r)
+            n = n + 1
+            if #names < 8 then names[#names + 1] = modelName(r) end
+        end, 0)
+        out[#out + 1] = "meshes shown on the character: " .. n .. (n > 0 and (" (" .. table.concat(names, ", ") .. ")") or "")
+    end
     local ok, err = pcall(function()
         if type(Ext.Resource.GetPackages) == "function" then
             local packs = {}

@@ -35,7 +35,7 @@ VRA.Net.On("Verify", function(data)
         local found = #VRA.Visuals.FindRenderables(data.Uuid, data.Prefix) > 0
         if found or attempts >= 4 then
             VRA.Net.ToServer("VerifyResult", { Uuid = data.Uuid, Token = data.Token, Ok = found,
-                Detail = (not found) and VRA.Visuals.ResourceReport(data.CharacterVisual, data.Folder) or nil })
+                Detail = (not found) and VRA.Visuals.ResourceReport(data.CharacterVisual, data.Folder, data.Uuid) or nil })
         else
             Ext.Timer.WaitFor(1000, check) -- visuals load asynchronously
         end

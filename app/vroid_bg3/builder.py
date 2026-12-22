@@ -16,8 +16,9 @@ from . import dds, fitting, game, gamedata, lspk, lsx, tools
 from . import gltf as G
 from . import vrm as vrmlib
 
-# Raised when packs must be built again (2: skeleton named as the game expects).
-PACK_GENERATION = 2
+# Raised when packs must be built again (2: skeleton named as the game expects;
+# 3: the game's skeleton resource, so animations play).
+PACK_GENERATION = 3
 
 
 def bank_path(folder, avatar_id):
@@ -30,7 +31,7 @@ def bank_path(folder, avatar_id):
 # Avatar packs declare no dependency on the VRoid Avatars mod: the game switched a
 # pack that did off again, while keeping the mod itself (the pack only holds
 # resources; the mod finds it through the load order).
-RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (5 << 47)))
+RUNTIME_MOD = ("VRoidAvatars", "VRoid Avatars", "e8cc6df1-1331-4003-8155-d4c91f1290cc", str((1 << 55) + (6 << 47)))
 MAX_OPTIONAL_PARTS = 6
 ALPHA_HINTS = ("hair", "lash", "brow", "highlight", "eyeline", "line", "ribbon", "lace", "acc")
 
@@ -408,22 +409,11 @@ class Builder:
             doc.add("MaterialBank", node)
             mat_ids[p.mesh_name] = mid
 
+        # Always the game body's own skeleton resource: the game's animations are tied to
+        # it by ID (AnimationResource.SkeletonResource), so a skeleton of our own played no
+        # animation at all and left the avatar collapsed (invisible). The avatar keeps its
+        # proportions through the joint positions stored in its model file.
         skeleton_id = body_info["SkeletonResource"]
-        if self.o.get("keep_proportions", True) and skeleton_id:
-            donor_skel = gd.resource(skeleton_id)
-            if donor_skel is not None:
-                sk = lsx.clone(donor_skel)
-                skeleton_id = str(uuid.uuid5(uuid.NAMESPACE_URL, self.id + "/skeleton"))
-                lsx.set_attr(sk, "ID", skeleton_id)
-                lsx.set_attr(sk, "Name", self.prefix + "_Base", "LSString")
-                base_path = models["Base"]["path"]
-                lsx.set_attr(sk, "SourceFile", base_path, "LSWString")
-                tmpl = lsx.attr(sk, "Template") or ""
-                suffix = tmpl[tmpl.find(".", tmpl.rfind("/") + 1):] if "." in tmpl else ".Dummy_Root.0"
-                lsx.set_attr(sk, "Template", base_path[:-4] + suffix)
-                doc.add("SkeletonBank", sk)
-            else:
-                self.log("Skeleton template not found; using the game's skeleton")
 
         visual_ids = {}
         donor_objects = lsx.children(body_visual, "Objects")

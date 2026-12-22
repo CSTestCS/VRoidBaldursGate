@@ -657,10 +657,9 @@ def run(vrm, keep=True):
     res = ET.fromstring(files["Public/%s/Content/Assets/Characters/[PAK]_VRoid_%s/_merged.lsf" % (folder, result["id"])])
     regions = {r.get("id") for r in res.findall("region")}
     assert {"VisualBank", "MaterialBank", "TextureBank", "CharacterVisualBank"} <= regions, regions
-    assert ("SkeletonBank" in regions) == keep
+    assert "SkeletonBank" not in regions, "no skeleton of our own: animations are tied to the game's"
     for v in lsx.bank_resources(res, "VisualBank"):
-        sk_id = lsx.attr(v, "SkeletonResource")
-        assert (sk_id == SKEL_ID) != keep, "visual should use the %s skeleton" % ("custom" if keep else "game")
+        assert lsx.attr(v, "SkeletonResource") == SKEL_ID, "visual must use the game's skeleton resource"
     for cv in lsx.bank_resources(res, "CharacterVisualBank"):
         assert not lsx.children(cv, "MaterialOverrides")
     for mat in lsx.bank_resources(res, "MaterialBank"):

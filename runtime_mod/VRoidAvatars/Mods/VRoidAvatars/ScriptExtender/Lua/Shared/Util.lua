@@ -4,7 +4,7 @@
 
 VRA = VRA or {}
 VRA.ModUUID = "e8cc6df1-1331-4003-8155-d4c91f1290cc"
-VRA.Version = "1.5.0"
+VRA.Version = "1.6.0"
 VRA.LogLines = VRA.LogLines or {}
 
 local function fmt(...)
